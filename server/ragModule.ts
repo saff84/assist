@@ -3370,16 +3370,18 @@ ${context.context}
 
 export async function processRAGQuery(ragQuery:RAGQuery,options?:RAGOptions):Promise<RAGResponse> {
   const pending: { record?: InsertChatHistoryRecord } = {};
-  const raw = await runIntentPipeline(ragQuery, options,
-    (query, scope) => executeRAGQuery(query, scope, record => { pending.record = record; }));
-  const safe = await moderateAssistantResponse(raw, ragQuery.source);
-  const history = pending.record;
-  if (history) {
-    const db = await getDb();
-    if (db) await db.insert(chatHistory).values({ ...history, response: safe.response,
-      documentsUsed: safe.sources.length, diagnostics: safe.moderated ? null : history.diagnostics });
-  }
-  return safe;
+  return runIntentPipeline(ragQuery, options,
+    (query, scope) => executeRAGQuery(query, scope, record => { pending.record = record; }),
+    async raw => {
+      const safe = await moderateAssistantResponse(raw, ragQuery.source);
+      const history = pending.record;
+      if (history) {
+        const db = await getDb();
+        if (db) await db.insert(chatHistory).values({ ...history, response: safe.response,
+          documentsUsed: safe.sources.length, diagnostics: safe.moderated ? null : history.diagnostics });
+      }
+      return safe;
+    });
 }
 async function executeRAGQuery(
   ragQuery: RAGQuery,

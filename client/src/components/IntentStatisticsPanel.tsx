@@ -7,11 +7,26 @@ import { intentStageLabels } from "@shared/intentProcessing";
 import { routeLabels } from "@shared/queryRouting";
 const methods={rule:"Правило",llm:"Классификатор ИИ",manual:"Ручной раздел",product:"Уточнение задачи по товару",none:"Без классификации"};
 const statuses={success:"Пройден",skipped:"Пропущен",clarification:"Нужно уточнение",error:"Ошибка"};
+
+function TraceAnswer({ id }: { id: string }) {
+  const answer = trpc.queryRouting.traceAnswer.useQuery({ id });
+  return <div className="my-3 space-y-1 text-sm">
+    <p className="font-medium">Ответ ассистента</p>
+    {answer.isError ? <p role="alert">Не удалось загрузить ответ. <Button variant="link" size="sm" onClick={() => answer.refetch()}>Повторить</Button></p>
+      : answer.isPending ? <p className="text-muted-foreground">Загрузка ответа…</p>
+      : answer.data ? <>
+        <p className="whitespace-pre-wrap break-words">{answer.data.text || "Пустой ответ"}</p>
+        {answer.data.truncated && <p className="text-muted-foreground">Ответ сокращён при сохранении.</p>}
+      </> : <p className="text-muted-foreground">Сохранённый ответ недоступен.</p>}
+  </div>;
+}
+
 export function IntentStatisticsPanel() {
   const query=trpc.queryRouting.traces.useQuery();
   const [search,setSearch]=useState("");
   const [outcome,setOutcome]=useState("all");
   const [shown,setShown]=useState(20);
+  const [openRows, setOpenRows] = useState<Record<string, boolean>>({});
   const rows=(query.data??[]).filter(item=>item.query.toLowerCase().includes(search.toLowerCase())&&(outcome==="all"||item.outcome===outcome));
   return <Card><CardHeader><CardTitle>Стадии обработки интента</CardTitle></CardHeader><CardContent className="space-y-4">
     <p className="text-sm text-muted-foreground">Последние 500 обращений после установки этой версии: сайт, тестовая панель и Bitrix24. Старые обращения не имеют трассировки. Время стадий может перекрываться, например поиск PDF внутри обработки артикула.</p>
@@ -28,7 +43,11 @@ export function IntentStatisticsPanel() {
       return <tr key={key} className="border-b"><td className="p-2">{label}</td><td>{done.filter(stage=>stage.status!=="error").length}</td><td>{stages.filter(stage=>stage.status==="skipped").length}</td><td>{stages.filter(stage=>stage.status==="error").length}</td><td>{done.length?Math.round(done.reduce((sum,stage)=>sum+stage.durationMs,0)/done.length):0} мс</td></tr>;
     })}</tbody></table></div>
     {query.isLoading?<p>Загрузка…</p>:rows.length===0?<p>Пока нет обращений с трассировкой.</p>:null}
-    {rows.slice(0,shown).map(item=><details key={item.id} className="border rounded-lg p-3"><summary className="cursor-pointer break-words">{item.query}<span className="block text-xs text-muted-foreground mt-1">{new Date(item.createdAt).toLocaleString("ru-RU")} · {item.source} · {methods[item.method]} · {item.durationMs} мс · {item.outcome==="clarification"?"Уточнение":item.outcome==="error"?"Ошибка":"Ответ"}</span></summary>
+    {rows.slice(0,shown).map(item=><details key={item.id} open={openRows[item.id] ?? false} className="border rounded-lg p-3" onToggle={event => {
+      const open = event.currentTarget.open;
+      setOpenRows(previous => ({ ...previous, [item.id]: open }));
+    }}><summary className="cursor-pointer break-words">{item.query}<span className="block text-xs text-muted-foreground mt-1">{new Date(item.createdAt).toLocaleString("ru-RU")} · {item.source} · {methods[item.method]} · {item.durationMs} мс · {item.outcome==="clarification"?"Уточнение":item.outcome==="error"?"Ошибка":"Ответ"}</span></summary>
+      {item.outcome !== "error" && openRows[item.id] && <TraceAnswer id={item.id} />}
       <p className="text-sm my-3">Базы: {item.targets.map(target=>routeLabels[target as keyof typeof routeLabels]??target).join(" + ")||"не определены"}. Источников в выдаче: {item.sourceCount}.</p>
       {item.searchQuery && item.searchQuery!==item.query && <p className="text-sm mb-3 whitespace-pre-wrap">Запрос для поиска с учётом контекста: {item.searchQuery}</p>}
       {item.product&&<p className="text-sm mb-3">Выбранный товар: {item.product.name}. Модель: {item.product.model??"не указана"}. Разделы: {item.product.sections.map(section=>`${section.documentId}: ${section.sectionPath}`).join(", ")}.</p>}

@@ -49,7 +49,12 @@ async function startServer() {
     res.setHeader("Referrer-Policy", "no-referrer");
     next();
   });
-  
+
+  app.use(["/api/trpc", "/api/company", "/api/documents", "/api/widget"], (_req, res, next) => {
+    res.setHeader("Cache-Control", "private, no-store");
+    next();
+  });
+
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "2mb" }));
   app.use(express.urlencoded({ limit: "2mb", extended: true }));

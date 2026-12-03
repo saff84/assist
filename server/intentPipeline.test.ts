@@ -65,16 +65,27 @@ it("keeps an empty product assortment lookup in the product base and records cla
 });
 vi.mock("./queryRoutingStore",()=>({readQueryRouting:vi.fn()}));
 vi.mock("./intentClassifier",()=>({classifyQueryIntent:vi.fn()}));
-vi.mock("./intentTrace",async original=>({...await original<typeof import("./intentTrace")>(),listIntentTraces:vi.fn().mockResolvedValue([]),saveIntentTrace:vi.fn().mockResolvedValue(undefined)}));
+vi.mock("./intentTrace",async original=>({...await original<typeof import("./intentTrace")>(),listIntentTraces:vi.fn().mockResolvedValue([]),saveIntentTrace:vi.fn().mockResolvedValue(undefined),saveIntentTraceAnswer:vi.fn().mockResolvedValue(undefined)}));
 import { runIntentPipeline } from "./intentPipeline";
 import { competitorAlternativeReply } from "./competitorAlternatives";
 import { classifyQueryIntent } from "./intentClassifier";
 import { readQueryRouting } from "./queryRoutingStore";
-import { saveIntentTrace, listIntentTraces, trackIntentStage, createIntentTrace } from "./intentTrace";
+import { saveIntentTrace, saveIntentTraceAnswer, listIntentTraces, trackIntentStage, createIntentTrace } from "./intentTrace";
 import { defaultQueryRouting } from "../shared/queryRouting";
 import type { IntentTrace } from "../shared/intentProcessing";
 const input=(query:string,sessionId="a")=>({query,sessionId,source:"test" as const});
 const result={response:"Ответ по теме",sources:[],responseTime:1,tokensUsed:1};
+it("stores the final reply after moderation for early responses", async () => {
+  const safe = { ...result, response: "Ответ после модерации", moderated: true };
+  const execute = vi.fn();
+  const finalize = vi.fn().mockResolvedValue(safe);
+  const reply = await runIntentPipeline(input("Есть ли аналог SANEXT Стабил у REHAU?"), undefined, execute, finalize);
+  expect(finalize).toHaveBeenCalledWith(expect.objectContaining({ response: competitorAlternativeReply }));
+  expect(execute).not.toHaveBeenCalled();
+  expect(reply).toBe(safe);
+  const [[trace]] = vi.mocked(saveIntentTrace).mock.calls;
+  expect(saveIntentTraceAnswer).toHaveBeenCalledExactlyOnceWith(trace.id, safe.response);
+});
 const decision={targets:["installation","catalog"] as Array<"installation"|"catalog">,confidence:0.9,clarification:"",searchQuery:"совместимость трубы Теплый пол",suggestedTerms:["совместимость"],reason:"Подбор соединения"};
 beforeEach(()=>{vi.clearAllMocks();vi.mocked(readQueryRouting).mockResolvedValue(structuredClone(defaultQueryRouting));vi.mocked(listIntentTraces).mockResolvedValue([]);vi.mocked(classifyQueryIntent).mockResolvedValue(structuredClone(decision));});
 it.each([

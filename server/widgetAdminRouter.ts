@@ -40,7 +40,7 @@ export const widgetAdminRouter = router({
       websiteQueries = sites.reduce((sum, site) => sum + site.chatCount, 0);
     }
 
-    const widgetAssetVersion = "20261106-widget-security";
+    const widgetAssetVersion = "20261203-widget-responsive";
     const embedSnippet = `<script
   src="${publicBaseUrl}/chat-widget.js?v=${widgetAssetVersion}"
   data-api-url="${publicBaseUrl}"

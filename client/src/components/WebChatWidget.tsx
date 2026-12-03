@@ -1,5 +1,5 @@
 import { ChatGreeting } from "@/components/ChatGreeting";
-import { useState, useRef, useEffect, useLayoutEffect, type CSSProperties } from "react";
+import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import { Loader2, Send, X, MessageCircle, RotateCcw } from "lucide-react";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { WidgetApiClient, WidgetConsentRequiredError, type WidgetAttachment, type WidgetSource } from "@/widget/api";
@@ -85,6 +85,7 @@ export function WebChatWidget({
   const [input, setInput] = useState("");
   const [sessionId, setSessionId] = useState(() => `session-${Date.now()}-${Math.random()}`);
   const messagesRef = useRef<HTMLDivElement>(null);
+  const widgetRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [processingStage, setProcessingStage] = useState<ProcessingStage>("idle");
   const isProcessing = processingStage !== "idle";
@@ -104,6 +105,34 @@ export function WebChatWidget({
     const viewport = messagesRef.current;
     if (viewport) viewport.scrollTop = viewport.scrollHeight;
   }, [isOpen, messages, input, isProcessing, isSending, isCheckingConsent, consentPrompt, consentError]);
+
+  useLayoutEffect(() => {
+    const widget = widgetRef.current;
+    const viewport = window.visualViewport;
+    if (!isOpen || !widget || !viewport) return;
+
+    const updateViewport = () => {
+      if (viewport.scale !== 1) {
+        widget.style.removeProperty("--sx-viewport-height");
+        widget.style.removeProperty("--sx-viewport-bottom");
+        return;
+      }
+
+      const bottom = document.documentElement.clientHeight - viewport.height - viewport.offsetTop;
+      widget.style.setProperty("--sx-viewport-height", `${viewport.height}px`);
+      widget.style.setProperty("--sx-viewport-bottom", `${Math.max(0, bottom)}px`);
+    };
+
+    updateViewport();
+    viewport.addEventListener("resize", updateViewport);
+    viewport.addEventListener("scroll", updateViewport);
+    return () => {
+      viewport.removeEventListener("resize", updateViewport);
+      viewport.removeEventListener("scroll", updateViewport);
+      widget.style.removeProperty("--sx-viewport-height");
+      widget.style.removeProperty("--sx-viewport-bottom");
+    };
+  }, [isOpen]);
 
   useEffect(
     () => () => {
@@ -256,14 +285,9 @@ export function WebChatWidget({
     setSessionId(`session-${Date.now()}-${Math.random()}`);
   };
 
-  const positionStyle: CSSProperties =
-    position === "bottom-left"
-      ? { bottom: "1.25rem", left: "1.25rem" }
-      : { bottom: "1.25rem", right: "1.25rem" };
-
   if (!isOpen) {
     return (
-      <div className="sanext-widget" style={{ position: "fixed", zIndex: 2147483000, ...positionStyle }}>
+      <div className="sanext-widget" data-position={position}>
         <button
           type="button"
           onClick={() => setIsOpen(true)}
@@ -277,7 +301,7 @@ export function WebChatWidget({
   }
 
   return (
-    <div className="sanext-widget" style={{ position: "fixed", zIndex: 2147483000, ...positionStyle }}>
+    <div ref={widgetRef} className="sanext-widget" data-position={position}>
       <div className="sanext-widget-panel">
         <div className="sanext-widget-header">
           <div className="sanext-widget-identity">
@@ -458,10 +482,10 @@ function MessageAttachments({ attachments }: { attachments: WidgetAttachment[] }
 
         return (
           <div key={`${doc.type}-${doc.documentId}`} className="sanext-widget-attach">
-            <div className="flex items-center justify-between gap-2">
+            <div className="sanext-widget-attach-row flex items-center justify-between gap-2">
               <div className="min-w-0">
-                <div className="text-xs font-semibold truncate">{title}</div>
-                <div className="text-[11px] text-[var(--sx-muted)] truncate">{doc.filename}</div>
+                <div className="sanext-widget-attach-title text-xs font-semibold">{title}</div>
+                <div className="sanext-widget-attach-name text-[11px] text-[var(--sx-muted)]">{doc.filename}</div>
               </div>
               <div className="sanext-widget-attach-actions">
                 <a
@@ -497,7 +521,7 @@ function ProcessingTimeline({ stage }: { stage: ProcessingStage }) {
   if (stage === "idle") return null;
   const activeIndex = stageOrder.indexOf(stage);
   return (
-    <div className="flex items-center gap-2 text-[11px] text-[var(--sx-muted)]">
+    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--sx-muted)]">
       {stageOrder.map((key, idx) => (
         <div key={key} className="flex items-center gap-1">
           <div

@@ -2,13 +2,15 @@ import { z } from "zod";
 import { router, adminProcedure } from "./_core/trpc";
 import { queryRoutingSchema, resolveQueryRoute } from "../shared/queryRouting";
 import { readQueryRouting, saveQueryRouting } from "./queryRoutingStore";
-import { listIntentTraces } from "./intentTrace";
+import { getIntentTraceAnswer, intentTraceIdPattern, listIntentTraces } from "./intentTrace";
 import { listIntentRecommendations, reviewIntentRecommendation } from "./intentRecommendations";
 import { productSourcePolicy, isSourceComparison } from "../shared/productSourcePolicy";
 import { asksForCompetitorAlternative, competitorAlternativeReply } from "./competitorAlternatives";
 
 export const queryRoutingRouter = router({
   traces: adminProcedure.query(()=>listIntentTraces()),
+  traceAnswer: adminProcedure.input(z.object({ id: z.string().regex(intentTraceIdPattern) }))
+    .query(({ input }) => getIntentTraceAnswer(input.id)),
   recommendations: adminProcedure.query(()=>listIntentRecommendations()),
   review: adminProcedure.input(z.object({id:z.string().regex(/^[a-f0-9]{64}$/),action:z.enum(["accept","dismiss"]),terms:z.array(z.string().trim().min(2).max(80)).min(1).max(20).optional()}))
     .mutation(({input})=>reviewIntentRecommendation(input.id,input.action,input.terms)),

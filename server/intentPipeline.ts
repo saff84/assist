@@ -3,7 +3,7 @@ import type { RAGOptions, DocumentType } from "./rag/types";
 import { readQueryRouting } from "./queryRoutingStore";
 import { resolveQueryRoute, routeDocumentTypes } from "../shared/queryRouting";
 import { classifyQueryIntent } from "./intentClassifier";
-import { createIntentTrace, listIntentTraces, recordIntentStage, runWithIntentTrace, saveIntentTrace, trackIntentStage } from "./intentTrace";
+import { createIntentTrace, listIntentTraces, recordIntentStage, runWithIntentTrace, saveIntentTrace, saveIntentTraceAnswer, trackIntentStage } from "./intentTrace";
 import { intentStageLabels } from "../shared/intentProcessing";
 import { isProductOnlyQuery, productTaskQuestion, isTaskSelection, productTaskTargets } from "./productQuestion";
 import { assortmentFamily, catalogAssortmentResponse } from "./catalogAssortment";
@@ -13,12 +13,13 @@ import { modelCodes } from "../shared/productScope";
 import { productSourcePolicy, isSourceComparison } from "../shared/productSourcePolicy";
 import { asksForCompetitorAlternative, competitorAlternativeReply } from "./competitorAlternatives";
 export async function runIntentPipeline(
-  ragQuery:RAGQuery, options:RAGOptions|undefined, executeRAGQuery:(query:RAGQuery,options?:RAGOptions)=>Promise<RAGResponse>
+  ragQuery:RAGQuery, options:RAGOptions|undefined, executeRAGQuery:(query:RAGQuery,options?:RAGOptions)=>Promise<RAGResponse>,
+  finalizeResponse?: (response: RAGResponse) => Promise<RAGResponse>
 ):Promise<RAGResponse> {
   const trace=createIntentTrace(ragQuery.query,ragQuery.source,ragQuery.sessionId);
   const start=Date.now();
   return runWithIntentTrace(trace,async()=>{
-    try {
+    const route = async (): Promise<RAGResponse> => {
       const config=await readQueryRouting();
       if (asksForCompetitorAlternative(ragQuery.query, config.competitorBrands)) {
         trace.method="rule";
@@ -151,6 +152,19 @@ export async function runIntentPipeline(
       trace.sources=response.sources.map(({documentId,filename,sectionPath})=>({documentId,filename,sectionPath}));
       recordIntentStage("response","success",`Выдан ответ; источников: ${trace.sourceCount}`);
       return {...response,mode:targets[0]==="company"?"company":"scoped",responseTime:Date.now()-start};
+    };
+    let finalResponse: RAGResponse | undefined;
+    try {
+      const raw = await route();
+      finalResponse = finalizeResponse ? await finalizeResponse(raw) : raw;
+      if (finalResponse.moderated) {
+        trace.outcome = "answer";
+        delete trace.clarificationQuestion;
+        trace.sourceCount = finalResponse.sources.length + (finalResponse.attachments?.length ?? 0);
+        trace.sources = finalResponse.sources.map(({ documentId, filename, sectionPath }) => ({ documentId, filename, sectionPath }));
+        recordIntentStage("response", "success", "Выдан ответ после модерации");
+      }
+      return finalResponse;
     } catch(error) {
       trace.outcome="error";recordIntentStage("response","error",error instanceof Error?error.message:"Ошибка обработки");throw error;
     } finally {
@@ -158,7 +172,12 @@ export async function runIntentPipeline(
         if(!trace.stages.some(item=>item.stage===stage))recordIntentStage(stage,"skipped","Этап не потребовался для этого запроса");
       }
       trace.durationMs=Date.now()-start;
-      try {await saveIntentTrace(trace);}catch(error){console.error("[Intent] Failed to persist trace",error);}
+      try {
+        await saveIntentTrace(trace);
+        if (finalResponse) await saveIntentTraceAnswer(trace.id, finalResponse.response);
+      } catch(error) {
+        console.error("[Intent] Failed to persist trace or answer",error);
+      }
     }
   });
 }

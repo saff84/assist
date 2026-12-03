@@ -6,6 +6,11 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import viteConfig from "../../vite.config";
 
+const htmlSecurityHeaders = {
+  "Content-Security-Policy": "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+  "X-Frame-Options": "DENY",
+};
+
 export async function setupVite(app: Express, server: Server) {
   const serverOptions = {
     middlewareMode: true,
@@ -39,7 +44,7 @@ export async function setupVite(app: Express, server: Server) {
         `src="/src/main.tsx?v=${nanoid()}"`
       );
       const page = await vite.transformIndexHtml(url, template);
-      res.status(200).set({ "Content-Type": "text/html" }).end(page);
+      res.status(200).set(htmlSecurityHeaders).type("html").end(page);
     } catch (e) {
       vite.ssrFixStacktrace(e as Error);
       next(e);
@@ -58,7 +63,14 @@ export function serveStatic(app: Express) {
     );
   }
 
-  app.use(express.static(distPath));
+  app.use(express.static(distPath, {
+    setHeaders(res, filePath) {
+      if (path.extname(filePath).toLowerCase() !== ".html") return;
+      for (const [name, value] of Object.entries(htmlSecurityHeaders)) {
+        res.setHeader(name, value);
+      }
+    },
+  }));
 
   // fall through to index.html for SPA routes only (not missing assets like chat-widget.js)
   app.use("*", (req, res) => {
@@ -67,6 +79,6 @@ export function serveStatic(app: Express) {
       res.status(404).type("text/plain").send("Not found");
       return;
     }
-    res.sendFile(path.resolve(distPath, "index.html"));
+    res.sendFile(path.resolve(distPath, "index.html"), { headers: htmlSecurityHeaders });
   });
 }
