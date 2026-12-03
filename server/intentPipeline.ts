@@ -1,7 +1,7 @@
 import type { RAGQuery, RAGResponse } from "./ragModule";
 import type { RAGOptions, DocumentType } from "./rag/types";
 import { readQueryRouting } from "./queryRoutingStore";
-import { resolveQueryRoute, routeDocumentTypes } from "../shared/queryRouting";
+import { formatLinkReply, resolveQueryRoute, routeDocumentTypes } from "../shared/queryRouting";
 import { classifyQueryIntent } from "./intentClassifier";
 import { createIntentTrace, listIntentTraces, recordIntentStage, runWithIntentTrace, saveIntentTrace, saveIntentTraceAnswer, trackIntentStage } from "./intentTrace";
 import { intentStageLabels } from "../shared/intentProcessing";
@@ -28,6 +28,14 @@ export async function runIntentPipeline(
         return {response:competitorAlternativeReply,sources:[],responseTime:Date.now()-start,tokensUsed:0};
       }
       const rule=await trackIntentStage("rules","Проверка правил администратора",async()=>resolveQueryRoute(ragQuery.query,config));
+      if (rule?.linkReply) {
+        trace.method = "rule";
+        trace.searchQuery = ragQuery.query;
+        const ruleStage = trace.stages.find(stage => stage.stage === "rules");
+        if (ruleStage) ruleStage.detail = `Правило «${rule.ruleName}», совпадение «${rule.term}»`;
+        recordIntentStage("response", "success", "Показана ссылка из правила");
+        return { response: formatLinkReply(rule.linkReply), sources: [], responseTime: Date.now() - start, tokensUsed: 0 };
+      }
       if(!rule)trace.stages[trace.stages.length-1].detail=config.enabled?"Ни одно правило не совпало":"Автоматическая маршрутизация выключена";
       const history=trace.sessionHash?(await listIntentTraces()).filter(item=>item.sessionHash===trace.sessionHash).slice(0,3):[];
       const previous=history[0];

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { router, adminProcedure } from "./_core/trpc";
-import { queryRoutingSchema, resolveQueryRoute } from "../shared/queryRouting";
+import { formatLinkReply, queryRoutingSchema, resolveQueryRoute } from "../shared/queryRouting";
 import { readQueryRouting, saveQueryRouting } from "./queryRoutingStore";
 import { getIntentTraceAnswer, intentTraceIdPattern, listIntentTraces } from "./intentTrace";
 import { listIntentRecommendations, reviewIntentRecommendation } from "./intentRecommendations";
@@ -21,8 +21,10 @@ export const queryRoutingRouter = router({
       if (asksForCompetitorAlternative(input.query, input.config.competitorBrands)) {
         return {response: competitorAlternativeReply};
       }
+      const rule=resolveQueryRoute(input.query,input.config);
+      if (rule?.linkReply) return { response: formatLinkReply(rule.linkReply), ruleName: rule.ruleName, term: rule.term };
       if(isSourceComparison(input.query))return {ruleId:"source-comparison",ruleName:"Явное сравнение источников",term:"каталог и паспорт",target:"catalog" as const,additionalTargets:["installation" as const]};
-      const rule=resolveQueryRoute(input.query,input.config);if(!rule)return null;
+      if(!rule)return null;
       const policy=productSourcePolicy(input.query,[rule.target,...rule.additionalTargets],input.config);
       return policy?{...rule,target:policy.targets[0],additionalTargets:policy.targets.slice(1),sourcePolicy:policy.reason}:rule;
     }),

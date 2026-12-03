@@ -5,7 +5,7 @@ import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { WidgetApiClient, WidgetConsentRequiredError, type WidgetAttachment, type WidgetSource } from "@/widget/api";
 import type { WidgetConsentConfig } from "@shared/widgetConsent";
 import "@/widget/widget.css";
-import { defaultWidgetAppearance, widgetAppearanceSchema } from "@shared/widgetAppearance";
+import { defaultWidgetAppearance, publicWidgetAppearanceSchema } from "@shared/widgetAppearance";
 
 interface Message {
   id: string;
@@ -65,7 +65,8 @@ export function WebChatWidget({
   const widgetApi = useRef(new WidgetApiClient(resolvedApiBaseUrl));
 
   const [isOpen, setIsOpen] = useState(false);
-  const [appearance, setAppearance] = useState(defaultWidgetAppearance);
+  const [appearance, setAppearance] = useState({ ...defaultWidgetAppearance, hasSavedSubtitle: false });
+  const headerSubtitle = appearance.hasSavedSubtitle ? appearance.subtitle : subtitle ?? appearance.subtitle;
   const [failedLogo, setFailedLogo] = useState("");
   useEffect(() => {
     let controller: AbortController | undefined;
@@ -74,7 +75,7 @@ export function WebChatWidget({
       controller = new AbortController();
       void fetch(`${resolvedApiBaseUrl}/api/widget/appearance`, { cache: "no-store", signal: controller.signal })
         .then(response => { if (!response.ok) throw new Error("Appearance unavailable"); return response.json(); })
-        .then(value => setAppearance(widgetAppearanceSchema.parse(value)))
+        .then(value => setAppearance(publicWidgetAppearanceSchema.parse(value)))
         .catch(() => { /* Keep the last available appearance when offline. */ });
     };
     refresh();
@@ -309,7 +310,7 @@ export function WebChatWidget({
             <div className="sanext-widget-brand">
               {appearance.brand && <span className="sanext-widget-brand-eyebrow">{appearance.brand}</span>}
               <h3 className="sanext-widget-brand-title">{title ?? appearance.title}</h3>
-              {(subtitle ?? appearance.subtitle) && <p className="sanext-widget-brand-subtitle">{subtitle ?? appearance.subtitle}</p>}
+              {headerSubtitle && <p className="sanext-widget-brand-subtitle">{headerSubtitle}</p>}
             </div>
           </div>
           <div className="sanext-widget-header-actions">
@@ -422,7 +423,8 @@ export function WebChatWidget({
               e.preventDefault();
               void handleSendMessage();
             }}
-            placeholder="Задайте вопрос об изделии или укажите артикул…"
+            aria-label="Ваш вопрос"
+            placeholder={appearance.inputPlaceholder}
             className="sanext-widget-input"
           />
           <button

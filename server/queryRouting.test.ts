@@ -31,6 +31,23 @@ describe("query routing",()=>{
     expect(routeDocumentTypes("certificate")).toEqual(["certificate"]);
     expect(routeDocumentTypes("passport")).toEqual(["passport"]);
   });
+  it("supports link rules with all or any trigger conditions", () => {
+    const config = queryRoutingSchema.parse({
+      ...defaultQueryRouting,
+      rules: [{
+        ...defaultQueryRouting.rules[0], terms: ["сколько стоит", "кран*"],
+        matchMode: "all", linkReply: { url: "https://example.com/prices" },
+      }],
+    });
+    expect(resolveQueryRoute("Сколько стоит этот кран?", config)?.linkReply?.url)
+      .toBe("https://example.com/prices");
+    expect(resolveQueryRoute("Сколько стоит труба?", config)).toBeNull();
+    config.rules[0].matchMode = "any";
+    expect(resolveQueryRoute("Сколько стоит труба?", config)?.linkReply?.url)
+      .toBe("https://example.com/prices");
+    config.rules[0].linkReply = { url: "javascript:alert(1)" };
+    expect(queryRoutingSchema.safeParse(config).success).toBe(false);
+  });
   it("rejects empty rules, unknown targets and duplicate ids",()=>{
     const config=structuredClone(defaultQueryRouting);
     expect(queryRoutingSchema.safeParse(config).success).toBe(true);

@@ -6,7 +6,7 @@ import * as ragModule from "./ragModule";
 import { applyWidgetCors } from "./_core/widgetCors";
 import { trackWidgetOrigin } from "./widgetSitesDb";
 import { readChatGreeting } from "./chatGreetingStore";
-import { readWidgetAppearance } from "./widgetAppearanceStore";
+import { readPublicWidgetAppearance } from "./widgetAppearanceStore";
 import { readWidgetConsent } from "./widgetConsentStore";
 import { hasWidgetConsent, recordWidgetConsent } from "./widgetConsentReceipt";
 import { clientIp, consumeLimit, withRagCapacity } from "./_core/requestLimits";
@@ -50,7 +50,7 @@ export function registerWidgetRoutes(app: Express) {
   });
   app.get("/api/widget/appearance", async (_req: Request, res: Response) => {
     res.setHeader("Cache-Control", "no-store");
-    try { res.json(await readWidgetAppearance()); }
+    try { res.json(await readPublicWidgetAppearance()); }
     catch { res.status(500).json({ error: "Не удалось загрузить оформление виджета" }); }
   });
   app.get("/api/widget/greeting",async(req:Request,res:Response)=>{

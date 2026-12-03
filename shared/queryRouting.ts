@@ -10,12 +10,19 @@ export const routeLabels = {
   company: "О компании",
 } as const;
 export const routeTargetSchema = z.enum(["installation", "instruction", "certificate", "passport", "catalog", "warranty_faq", "company"]);
+const linkReplySchema = z.object({
+  url: z.string().trim().max(2048).url("Укажите полный адрес ссылки").refine(value =>
+    /^https?:\/\/[^\s<>]+$/i.test(value), "Укажите ссылку с http:// или https://"),
+  text: z.string().trim().max(1000).optional(),
+});
 export const routingRuleSchema = z.object({
   id: z.string().min(1).max(80),
   name: z.string().trim().min(1).max(120),
   enabled: z.boolean(),
   target: routeTargetSchema,
   terms: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
+  matchMode: z.enum(["any", "all"]).optional(),
+  linkReply: linkReplySchema.optional(),
   additionalTargets: z.array(routeTargetSchema).max(6).optional(),
 }).refine(rule => !rule.additionalTargets?.length ||
   (["catalog","instruction","installation","warranty_faq"].includes(rule.target) &&
@@ -58,10 +65,16 @@ export function resolveQueryRoute(query: string, config: QueryRoutingConfig) {
   if (!config.enabled) return null;
   for (const rule of config.rules) {
     if (!rule.enabled) continue;
-    const term = rule.terms.find(term => matchRouteTerm(query, term));
-    if (term) return {ruleId:rule.id, ruleName:rule.name, target:rule.target, additionalTargets:rule.additionalTargets ?? [], term};
+    const matches = rule.terms.filter(term => matchRouteTerm(query, term));
+    if (!matches.length || (rule.matchMode === "all" && matches.length !== rule.terms.length)) continue;
+    return {ruleId:rule.id, ruleName:rule.name, target:rule.target, additionalTargets:rule.additionalTargets ?? [],
+      term: rule.matchMode === "all" ? matches.join(", ") : matches[0], linkReply: rule.linkReply};
   }
   return null;
+}
+export function formatLinkReply(reply: z.infer<typeof linkReplySchema>): string {
+  const link = `<${new URL(reply.url).href}>`;
+  return reply.text ? `${reply.text}\n\n${link}` : link;
 }
 export function routeDocumentTypes(target: RouteTarget): RouteTarget[] {
   return target === "installation" ? ["installation", "instruction"] : [target];

@@ -75,6 +75,21 @@ import { defaultQueryRouting } from "../shared/queryRouting";
 import type { IntentTrace } from "../shared/intentProcessing";
 const input=(query:string,sessionId="a")=>({query,sessionId,source:"test" as const});
 const result={response:"Ответ по теме",sources:[],responseTime:1,tokensUsed:1};
+it("uses the first matching link rule before document search", async () => {
+  vi.mocked(readQueryRouting).mockResolvedValueOnce({
+    ...defaultQueryRouting,
+    rules: [
+      { id: "warranty-link", name: "Гарантия", enabled: true, target: "warranty_faq",
+        terms: ["потек*", "кран*"], matchMode: "all", linkReply: { url: "https://example.com/warranty" } },
+      ...defaultQueryRouting.rules,
+    ],
+  });
+  const execute = vi.fn();
+  const reply = await runIntentPipeline(input("Потёк кран после монтажа"), undefined, execute);
+  expect(reply.response).toBe("<https://example.com/warranty>");
+  expect(execute).not.toHaveBeenCalled();
+  expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
 it("stores the final reply after moderation for early responses", async () => {
   const safe = { ...result, response: "Ответ после модерации", moderated: true };
   const execute = vi.fn();

@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { toast } from "sonner";
 import { IntentRecommendationsPanel } from "@/components/IntentRecommendationsPanel";
+import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { defaultCompetitorBrands, defaultQueryRouting, queryRoutingSchema, routeLabels, type QueryRoutingConfig, type RouteTarget } from "@shared/queryRouting";
 import { productSourcePolicy } from "@shared/productSourcePolicy";
 
@@ -42,6 +43,11 @@ export default function QueryRoutingPage() {
   const validated = () => {
     const result=queryRoutingSchema.safeParse(toConfig(draft!));
     if(!result.success) {
+      const linkIssue = result.error.issues.find(issue => issue.path.includes("linkReply"));
+      if (linkIssue) {
+        toast.error(linkIssue.path.includes("url") ? "Укажите полный адрес ссылки с http:// или https://" : "Текст рядом со ссылкой должен быть не длиннее 1000 символов");
+        return null;
+      }
       toast.error(result.error.issues.some(issue => issue.path[0] === "competitorBrands")
         ? "Введите до 200 вариантов написания. В каждом должно быть от 1 до 80 символов и хотя бы одна буква или цифра."
         : "У каждого правила должны быть название и хотя бы одно слово. Не более 50 правил и 100 слов в правиле.");
@@ -52,15 +58,17 @@ export default function QueryRoutingPage() {
   if(settings.isLoading) return <p>Загрузка правил…</p>;
   if(settings.error) return <div role="alert">{settings.error.message}<Button onClick={()=>settings.refetch()}>Повторить</Button></div>;
   if(!draft) return null;
+  const updateRule = (id: string, patch: Partial<Draft["rules"][number]>) =>
+    edit({ ...draft, rules: draft.rules.map(rule => rule.id === id ? { ...rule, ...patch } : rule) });
   const move = (index:number,offset:number) => {
     const rules=[...draft.rules];
     [rules[index],rules[index+offset]]=[rules[index+offset],rules[index]];
     edit({...draft,rules});
   };
   return <div className="max-w-5xl mx-auto space-y-6 pb-12">
-    <div><h1 className="text-3xl font-bold">Маршрутизация вопросов</h1><p className="text-muted-foreground mt-2">Настройте, в каком разделе искать ответ по словам в запросе.</p></div>
+    <div><h1 className="text-3xl font-bold">Маршрутизация вопросов</h1><p className="text-muted-foreground mt-2">Настройте поиск по базе или показ ссылки по словам в запросе.</p></div>
     <Card><CardHeader><CardTitle>Как пользоваться</CardTitle></CardHeader><CardContent className="space-y-3 text-sm">
-      <p>Добавьте правило, выберите раздел и перечислите слова или фразы — каждое с новой строки. Можно разделять запятыми или точками с запятой. Достаточно совпадения одного слова или фразы.</p>
+      <p>Добавьте правило, выберите действие и перечислите слова или фразы, каждое с новой строки. Можно разделять запятыми или точками с запятой. Укажите, достаточно ли одного совпадения или должны совпасть все условия.</p>
       <p><strong>Словоформы:</strong> «монтаж*» найдёт «монтаж», «монтажа», «монтажные». «паспорт*» — «паспорт», «паспорта», «паспортов». Без звёздочки ищется целое слово: «монтаж» не совпадёт с «монтажа». Для фразы звёздочка применяется к последнему слову. Регистр, «ё/е» и знаки препинания не влияют.</p>
       <p><strong>Приоритет:</strong> правила проверяются сверху вниз. Побеждает первое включённое правило. Поставьте монтаж выше паспортов, чтобы «монтаж по паспорту» направлялся в монтаж.</p>
       <p>Правила проверяются первыми. Если совпадений нет, ИИ определяет тему и выбирает нужные базы. Если вопрос неоднозначен, задаёт конкретное уточнение. В режиме «О компании» без совпадения используется только база компании. Выключение автоматического переключения сохраняет ручной раздел или базу компании.</p>
@@ -99,10 +107,29 @@ export default function QueryRoutingPage() {
         <label className="flex items-center gap-3"><Switch checked={rule.enabled} onCheckedChange={enabled=>edit({...draft,rules:draft.rules.map(r=>r.id===rule.id?{...r,enabled}:r)})}/>Правило включено</label>
         <div className="grid gap-4 md:grid-cols-2">
           <label className="space-y-2"><span>Название</span><Input maxLength={120} value={rule.name} onChange={e=>edit({...draft,rules:draft.rules.map(r=>r.id===rule.id?{...r,name:e.target.value}:r)})}/></label>
-          <label className="space-y-2"><span>Раздел назначения</span><select className="flex w-full rounded-md border bg-background p-2 text-sm" value={rule.target} onChange={e=>edit({...draft,rules:draft.rules.map(r=>r.id===rule.id?{...r,target:e.target.value as RouteTarget,additionalTargets:[]}:r)})}>{Object.entries(routeLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+          <label className="space-y-2">
+            <span>Действие</span>
+            <select className="flex w-full rounded-md border bg-background p-2 text-sm" value={rule.linkReply ? "link" : "search"} onChange={e => updateRule(rule.id, { linkReply: e.target.value === "link" ? { url: "", text: "" } : undefined })}>
+              <option value="search">Искать по базе</option>
+              <option value="link">Показать ссылку</option>
+            </select>
+          </label>
         </div>
+        {rule.linkReply ? <div className="space-y-4">
+          <label className="block space-y-2"><span>Адрес ссылки</span><Input type="url" maxLength={2048} value={rule.linkReply.url} onChange={e => updateRule(rule.id, { linkReply: { ...rule.linkReply!, url: e.target.value } })} /></label>
+          <label className="block space-y-2"><span>Пояснение к ссылке (необязательно)</span><Textarea rows={2} maxLength={1000} value={rule.linkReply.text ?? ""} onChange={e => updateRule(rule.id, { linkReply: { ...rule.linkReply!, text: e.target.value } })} /></label>
+        </div> : <>
+        <label className="block space-y-2"><span>Раздел назначения</span><select className="flex w-full rounded-md border bg-background p-2 text-sm" value={rule.target} onChange={e=>updateRule(rule.id, {target:e.target.value as RouteTarget,additionalTargets:[]})}>{Object.entries(routeLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
         <div className="space-y-2"><p className="text-sm">Дополнительные базы для этого правила</p><div className="flex flex-wrap gap-3">{Object.entries(routeLabels).filter(([target])=>target!==rule.target && ["catalog","instruction","installation","warranty_faq"].includes(target) && ["catalog","instruction","installation","warranty_faq"].includes(rule.target)).map(([target,label])=><label key={target} className="text-sm flex items-center gap-2"><input type="checkbox" checked={rule.additionalTargets?.includes(target as RouteTarget)??false} onChange={e=>edit({...draft,rules:draft.rules.map(r=>r.id===rule.id?{...r,additionalTargets:e.target.checked?[...(r.additionalTargets??[]),target as RouteTarget]:(r.additionalTargets??[]).filter(value=>value!==target)}:r)})}/>{label}</label>)}</div><p className="text-xs text-muted-foreground">Для паспортов и сертификатов используется только основной раздел — поиск PDF. Дополнительные базы применяются к содержательным ответам.</p></div>
-        <label className="block space-y-2"><span>Слова, словоформы и фразы</span><Textarea rows={4} value={rule.termsText} placeholder={"монтаж*\nустановк*\nподключени*"} onChange={e=>edit({...draft,rules:draft.rules.map(r=>r.id===rule.id?{...r,termsText:e.target.value}:r)})}/></label>
+        </>}
+        <label className="block space-y-2">
+          <span>Условия срабатывания</span>
+          <select className="flex w-full rounded-md border bg-background p-2 text-sm" value={rule.matchMode ?? "any"} onChange={e => updateRule(rule.id, { matchMode: e.target.value === "all" ? "all" : "any" })}>
+            <option value="any">Совпало хотя бы одно условие</option>
+            <option value="all">Совпали все условия</option>
+          </select>
+        </label>
+        <label className="block space-y-2"><span>Слова, словоформы и фразы</span><Textarea rows={4} value={rule.termsText} placeholder={"монтаж*\nустановк*\nподключени*"} onChange={e=>updateRule(rule.id, {termsText:e.target.value})}/></label>
       </CardContent></Card>)}
       <div className="flex flex-wrap gap-3"><Button variant="outline" disabled={draft.rules.length>=50} onClick={()=>edit({...draft,rules:[...draft.rules,{id:crypto.randomUUID(),name:"Новое правило",target:"installation",enabled:true,termsText:""}]})}>Добавить правило</Button>
         <Button variant="outline" onClick={()=>edit({...toDraft(defaultQueryRouting),competitorBrandsText:draft.competitorBrandsText})}>Вернуть стандартные правила</Button></div>
@@ -115,14 +142,16 @@ export default function QueryRoutingPage() {
         const result=await preview.mutateAsync({query,config}).catch(()=>undefined);
         if(result===undefined) return;
         if(result && "response" in result) {
-          setPreviewText(result.response ?? "");
+          setPreviewText("ruleName" in result
+            ? `Правило «${result.ruleName}», совпадение «${result.term}»\n\n${result.response}`
+            : result.response ?? "");
           return;
         }
         const policy=productSourcePolicy(query,result?[result.target,...result.additionalTargets]:["catalog"],config);
         const message=result ? `Вопрос «${query}» → ${(policy?.targets??[result.target,...result.additionalTargets]).map(target=>routeLabels[target]).join(" + ")}. Правило: «${result.ruleName}», совпадение: «${result.term}».` : draft.enabled && draft.fallback==="llm" ? "Правило не совпало. В реальном запросе тему определит ИИ; эта проверка ИИ не вызывает." : "Правило не совпало. Будет использован ручной раздел или база компании.";
         setPreviewText(message+(policy?`\n${result?"Политика источников":"Для товарной темы действует политика"}: ${policy.reason}`:""));
       }}>{preview.isPending?"Проверка…":"Проверить"}</Button>
-      <p aria-live="polite" className="text-sm whitespace-pre-wrap">{previewText}</p>
+      <div aria-live="polite">{previewText && <MarkdownRenderer content={previewText} />}</div>
     </CardContent></Card>
     <IntentRecommendationsPanel disabled={dirty||save.isPending} onApplied={()=>{void settings.refetch().then(result=>{if(result.data)setDraft(toDraft(result.data));});}}/>
   </div>;

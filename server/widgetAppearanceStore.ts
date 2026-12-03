@@ -4,12 +4,19 @@ import { randomUUID } from "crypto";
 import { widgetAppearanceSchema, defaultWidgetAppearance, type WidgetAppearance } from "../shared/widgetAppearance";
 
 export const widgetAppearancePath = path.resolve("uploads", "settings", "widget-appearance.json");
-export async function readWidgetAppearance(): Promise<WidgetAppearance> {
+async function readSavedWidgetAppearance(): Promise<WidgetAppearance | null> {
   try { return widgetAppearanceSchema.parse(JSON.parse(await fs.readFile(widgetAppearancePath, "utf8"))); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { ...defaultWidgetAppearance };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new Error("Не удалось прочитать оформление виджета");
   }
+}
+export async function readWidgetAppearance(): Promise<WidgetAppearance> {
+  return await readSavedWidgetAppearance() ?? { ...defaultWidgetAppearance };
+}
+export async function readPublicWidgetAppearance() {
+  const saved = await readSavedWidgetAppearance();
+  return { ...(saved ?? defaultWidgetAppearance), hasSavedSubtitle: saved !== null };
 }
 export async function saveWidgetAppearance(settings: WidgetAppearance) {
   const value = widgetAppearanceSchema.parse(settings);
