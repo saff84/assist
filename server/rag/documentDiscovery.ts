@@ -1,4 +1,4 @@
-import { and, eq, or, desc, sql } from "drizzle-orm";
+import { and, eq, or, desc, like, sql } from "drizzle-orm";
 import { documents } from "../../drizzle/schema";
 import { getDb } from "../db";
 import type { DocumentType } from "./types";
@@ -57,7 +57,7 @@ function pathExt(filename: string): string {
 }
 
 function scoreQueryToText(queryTokens: string[], queryNormalized: string, text: string): number {
-  const hay = (text || "").toLowerCase();
+  const hay = text.toLowerCase().replace(/ё/g, "е");
   if (!hay) return 0;
 
   let score = 0;
@@ -78,6 +78,31 @@ function scoreQueryToText(queryTokens: string[], queryNormalized: string, text: 
   return score;
 }
 
+const productWord = /^(труб|фитинг|редуктор|клапан|коллектор|радиатор|насос|кран|заглушк|муфт|тройник|переходник|термостат|счетчик|фильтр|водонагревател|бак|термоголовк|воздухоотводчик)(?:а|у|е|о|ы|и|я|ю|ь|ов|ей|ом|ем|ой|ою|ам|ям|ами|ями|ах|ях)?$/u;
+const passportWord = /^(?:тех)?паспорт[аыуе]?$/;
+const applicationWords = new Set(["для", "к", "под", "с", "на", "в", "по", "при", "от"]);
+
+function documentWords(text: string): string[] {
+  return text.toLowerCase().replace(/ё/g, "е").match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+function namedProduct(words: string[]): string | undefined {
+  const passportAt = words.findIndex(word => passportWord.test(word));
+  const start = passportAt + (words[passportAt + 1] === "на" ? 2 : 1);
+  for (const word of words.slice(start)) {
+    if (applicationWords.has(word)) return undefined;
+    const product = productWord.exec(word);
+    if (product) return product[1];
+  }
+}
+
+function namesUnderfloorHeating(words: string[]): boolean {
+  return words.some((word, index) =>
+    /^тепл(?:ый|ого|ому|ом|ым)$/.test(word) &&
+    /^пол(?:а|у|е|ом)?$/.test(words[index + 1])
+  );
+}
+
 export async function findBestDocumentsByTitle(
   query: string,
   docType: DocumentType,
@@ -87,7 +112,11 @@ export async function findBestDocumentsByTitle(
   const db = await getDb();
   if (!db) throw new Error("Database not available");
 
-  const queryNormalized = query.trim().toLowerCase();
+  const queryNormalized = query.trim().toLowerCase().replace(/ё/g, "е");
+  const queryWords = documentWords(queryNormalized);
+  const product = docType === "passport" ? namedProduct(queryWords) : undefined;
+  const underfloorHeating = product && namesUnderfloorHeating(queryWords);
+  const productPattern = `%${product}%`;
   const queryTokens = tokenize(queryNormalized, stopwords);
   // Keep short model/SKU-like tokens (STP, CM-1, 1181)
   const extraTokens = queryNormalized
@@ -96,7 +125,7 @@ export async function findBestDocumentsByTitle(
     .filter((t) => t.length >= 2 && !stopwords.has(t));
   const allTokens = Array.from(new Set([...queryTokens, ...extraTokens]));
 
-  const candidates = await db
+  const candidateQuery = db
     .select({
       id: documents.id,
       filename: documents.filename,
@@ -107,18 +136,32 @@ export async function findBestDocumentsByTitle(
       downloadFilename: documents.downloadFilename,
     })
     .from(documents)
-    .where(sql`${documents.status} = 'indexed' AND ${documents.docType} = ${docType}`)
-    .orderBy(desc(documents.createdAt))
-    .limit(500);
+    .where(and(
+      eq(documents.status, "indexed"),
+      eq(documents.docType, docType),
+      product ? or(
+        like(sql`replace(lower(${documents.title}), 'ё', 'е')`, productPattern),
+        like(sql`replace(lower(${documents.filename}), 'ё', 'е')`, productPattern)
+      ) : undefined
+    ))
+    .orderBy(desc(documents.createdAt));
 
+  const candidates = await (product ? candidateQuery : candidateQuery.limit(500));
   return candidates
+    .filter((d) => {
+      if (!product) return true;
+      const titleWords = documentWords(d.title ?? "");
+      const filenameWords = documentWords(d.filename);
+      return (namedProduct(titleWords) ?? namedProduct(filenameWords)) === product &&
+        (!underfloorHeating || namesUnderfloorHeating(titleWords) || namesUnderfloorHeating(filenameWords));
+    })
     .map((d) => {
       const title = d.title ?? "";
       const name = `${title} ${d.filename}`.trim();
       const score = scoreQueryToText(allTokens, queryNormalized, name);
       return { doc: d as BasicDocumentHit, score };
     })
-    .filter((x) => x.score > 0)
+    .filter((x) => product || x.score > 0)
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map((x) => x.doc);
