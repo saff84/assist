@@ -269,6 +269,23 @@
   box-shadow: 0 1px 2px rgba(47, 52, 60, 0.04);
 }
 
+#sanext-chat-widget-root .sanext-widget-bubble-assistant .prose a[href] {
+  color: #1556ad;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  overflow-wrap: anywhere;
+}
+
+#sanext-chat-widget-root .sanext-widget-bubble-assistant .prose a[href]:hover {
+  color: #103c76;
+}
+
+#sanext-chat-widget-root .sanext-widget-bubble-assistant .prose a[href]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
 #sanext-chat-widget-root .sanext-widget-topics {
   display: flex;
   flex-wrap: wrap;
