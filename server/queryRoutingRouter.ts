@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { router, adminProcedure } from "./_core/trpc";
-import { formatLinkReply, queryRoutingSchema, resolveQueryRoute } from "../shared/queryRouting";
+import { formatRuleReply, queryRoutingSchema, resolveQueryRoute } from "../shared/queryRouting";
 import { readQueryRouting, saveQueryRouting } from "./queryRoutingStore";
 import { getIntentTraceAnswer, intentTraceIdPattern, listIntentTraces } from "./intentTrace";
 import { listIntentRecommendations, reviewIntentRecommendation } from "./intentRecommendations";
@@ -22,7 +22,9 @@ export const queryRoutingRouter = router({
         return {response: competitorAlternativeReply};
       }
       const rule=resolveQueryRoute(input.query,input.config);
-      if (rule?.linkReply) return { response: formatLinkReply(rule.linkReply), ruleName: rule.ruleName, term: rule.term };
+      const response = formatRuleReply(rule);
+      if (rule && response !== undefined) return { response, ruleName: rule.ruleName, term: rule.term };
+      if (rule?.search) return rule;
       if(isSourceComparison(input.query))return {ruleId:"source-comparison",ruleName:"Явное сравнение источников",term:"каталог и паспорт",target:"catalog" as const,additionalTargets:["installation" as const]};
       if(!rule)return null;
       const policy=productSourcePolicy(input.query,[rule.target,...rule.additionalTargets],input.config);

@@ -6,6 +6,7 @@ export function retrievalScopeWhere(options?:RAGOptions) {
   const types=options?.allowedDocumentTypes??(options?.forceDocumentType?[options.forceDocumentType]:undefined);
   const scope=options?.productScope;
   return and(eq(documents.status,"indexed"),types?inArray(documents.docType,types):undefined,
+    options?.documentIds ? inArray(documents.id, options.documentIds) : undefined,
     scope?(scope.sections.length?or(...scope.sections.map(section=>and(eq(documents.id,section.documentId),or(
       eq(documentChunks.sectionPath,section.sectionPath),
       sql`LEFT(${documentChunks.sectionPath}, ${section.sectionPath.length+1}) = ${section.sectionPath+"."}`

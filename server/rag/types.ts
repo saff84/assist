@@ -80,6 +80,12 @@ export interface RAGConfig {
 }
 
 export interface RAGOptions {
+  productDocumentType?: "passport" | "instruction";
+  searchDocumentText?: boolean;
+  bindProductDocuments?: boolean;
+  ruleMissing?: "clarify" | "report";
+  documentIds?: number[];
+  supplementalPdfIds?: number[];
   productScope?: import("../../shared/productScope").ProductScope;
   topK?: number;
   includeDiagnostics?: boolean;

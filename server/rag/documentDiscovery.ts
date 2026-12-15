@@ -172,7 +172,7 @@ export function exactDocumentSkuPattern(sku:string):string {
   if(!/^\d{4,8}$/.test(sku))throw new Error("Invalid numeric SKU");
   return `(^|[^0-9A-Za-zА-Яа-яЁё])${sku}([^0-9A-Za-zА-Яа-яЁё]|$)`;
 }
-export async function findDocumentsByExactSku(sku:string,docType:"passport"|"certificate"):Promise<BasicDocumentHit[]> {
+export async function findDocumentsByExactSku(sku:string,docType:"passport"|"certificate"|"instruction"):Promise<BasicDocumentHit[]> {
   const pattern=exactDocumentSkuPattern(sku);
   const db=await getDb();if(!db)throw new Error("Database not available");
   return await db.select({id:documents.id,filename:documents.filename,title:documents.title,

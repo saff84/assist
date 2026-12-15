@@ -8,6 +8,8 @@ import { clarifySearchFailure, hasProductSubject } from "./productQuestion";
 import { runIntentPipeline } from "./intentPipeline";
 import { composeAnswerSystemPrompt } from "./rag/answerSourcePolicy";
 import { scopeInstallationModel } from "./rag/installationModelScope";
+import { resolveProductDocument } from "./rag/productDocumentScope";
+import { canBindProductSource, type DocumentSource } from "../shared/queryRouting";
 import { retrievalScopeWhere, scopedProductBundle } from "./rag/sourceScope";
 import { chunkInProductScope, hasSiblingModel, modelCodes } from "../shared/productScope";
 import { eq, desc, sql } from "drizzle-orm";
@@ -382,8 +384,37 @@ async function fetchRawChunks(
     title: f.title,
   }));
 
+  const supplementalChunks: typeof rows = [];
+  let supplementalChunkId = 0;
+  for (const id of options?.supplementalPdfIds ?? options?.documentIds ?? []) {
+    if (rows.some(row => row.documentId === id)) continue;
+    const doc = await documentDb.getDocumentById(id);
+    if (doc?.status === "indexed" && doc.docType === "passport" && doc.fileType === "pdf") {
+      try {
+        const { installationPath } = await import("./installationKnowledge");
+        const { pdfToMarkdown } = await import("./pdfMarkdown");
+        const markdown = await pdfToMarkdown(installationPath(doc.id, doc.filename), doc.title ?? doc.filename);
+        const chunks = markdown.split(/^## Страница (\d+)\s*$/m).slice(1);
+        meta.set(doc.id, {id:doc.id, filename:doc.filename, title:doc.title, docType:"passport", processingType:"passport"});
+        supplementalChunks.push(...chunks.flatMap((page, index) => {
+            if (index % 2 !== 0) return [];
+            const content = chunks[index + 1].trim();
+            if (content.startsWith("> На странице нет извлекаемого текста")) return [];
+            return [{
+              id: --supplementalChunkId, documentId: doc.id, content, chunkIndex: Number(page) - 1,
+              embedding: null, bm25Terms: null, pageNumber: Number(page), sectionPath: null,
+              metadata: null, tableJson: null, docType: "passport" as const,
+              processingType: "passport" as const, filename: doc.filename, title: doc.title,
+            }];
+        }));
+      } catch (error) {
+        console.warn("[RAG] Unable to read passport text", doc.id, error);
+      }
+    }
+  }
+
   return {
-    chunks: [...rows, ...faqAsChunks],
+    chunks: [...rows, ...supplementalChunks, ...faqAsChunks],
     documentMeta: meta,
   };
 }
@@ -890,7 +921,7 @@ async function retrieveAndScoreChunks(
   const typedChunks = options?.allowedDocumentTypes
     ? allRawChunks.filter(chunk => options.allowedDocumentTypes!.includes(chunk.docType))
     : allRawChunks;
-  const modelChunks = intents.installation && !options?.productScope
+  const modelChunks = intents.installation && !options?.productScope && !options?.searchDocumentText
     ? scopeInstallationModel(query, typedChunks)
     : typedChunks;
   const rawChunks=options?.productScope?modelChunks.filter(chunk=>chunkInProductScope(chunk,options.productScope!)):modelChunks;
@@ -966,8 +997,9 @@ async function retrieveAndScoreChunks(
 
     const weights = config.retrieval.hybridWeights;
     // If no query embedding, lean on BM25 more
-    const embW = queryEmbedding ? weights.embedding : 0.15;
-    const bm25W = queryEmbedding ? weights.bm25 : 0.85;
+    const useEmbedding = queryEmbedding && (!options?.productDocumentType && !options?.searchDocumentText || embeddingVector);
+    const embW = useEmbedding ? weights.embedding : 0.15;
+    const bm25W = useEmbedding ? weights.bm25 : 0.85;
     const hybrid = embW * embeddingScore + bm25W * bm25Norm + cappedBoost;
 
     return {
@@ -3432,7 +3464,7 @@ async function executeRAGQuery(
   }
 
   // Certificates & passports: file search by title → preview + download (no chunk RAG)
-  if (forcedDocType === "certificate" || forcedDocType === "passport") {
+  if (!options?.searchDocumentText && !options?.productDocumentType && (forcedDocType === "certificate" || forcedDocType === "passport")) {
     const stopwords = createStopwordSet(config.retrieval.stopwords.extra ?? []);
     const skus = extractDocumentSkus(ragQuery.query);
     let resolutionPrefix = "";
@@ -3493,6 +3525,33 @@ async function executeRAGQuery(
     return replyMaterialNotFound(clarification, start);
   }
 
+  const productDocumentType = options?.productDocumentType;
+  const boundTypes = productDocumentType ? [productDocumentType] : options?.bindProductDocuments
+    ? (options.allowedDocumentTypes ?? []).filter((type): type is "passport" | "instruction" =>
+        type !== "general" && canBindProductSource(type as DocumentSource))
+    : [];
+  if (boundTypes.length) {
+    const stopwords = createStopwordSet(config.retrieval.stopwords.extra ?? []);
+    const selections = await trackIntentStage("retrieval", "Выбор документов для изделия", () =>
+      Promise.all(boundTypes.map(type => resolveProductDocument(ragQuery.query, type, stopwords))));
+    const documentIds = selections.flatMap(selection => selection.document ? [selection.document.id] : []);
+    if (!documentIds.length && options?.ruleMissing === "report") {
+      return {response:"В выбранных источниках не удалось однозначно определить документ для этого товара.",
+        sources:[], responseTime:Date.now()-start, tokensUsed:0};
+    }
+    if (!documentIds.length) {
+      return replyMaterialNotFound(selections.flatMap(selection => "message" in selection ? [selection.message] : []).join("\n\n"), start);
+    }
+    options = {...options, documentIds};
+  } else if (options?.searchDocumentText && options.allowedDocumentTypes?.includes("passport")) {
+    const stopwords = createStopwordSet(config.retrieval.stopwords.extra ?? []);
+    const selection = await trackIntentStage("retrieval", "Поиск подходящего паспорта", () =>
+      resolveProductDocument(ragQuery.query, "passport", stopwords));
+    if (selection.document && !selection.document.chunksCount) {
+      options = {...options, supplementalPdfIds: [selection.document.id]};
+    }
+  }
+
   const retrieval = await trackIntentStage("retrieval","Поиск и ранжирование фрагментов",()=>retrieveAndScoreChunks(
     ragQuery.query,
     config,
@@ -3523,6 +3582,15 @@ async function executeRAGQuery(
   }
 
   if (!filtered.length) {
+    if (productDocumentType || options?.searchDocumentText) {
+      if (options?.ruleMissing === "clarify") {
+        return replyMaterialNotFound("В выбранных источниках не найдено достаточно данных. Уточните модель, артикул, серию или вопрос.", start);
+      }
+      return {
+        response: "В выбранном документе не удалось найти текст для ответа на этот вопрос.",
+        sources: [], responseTime: Date.now() - start, tokensUsed: 0,
+      };
+    }
     const clarification = await generateClarifyingResponse(ragQuery.query);
     return replyMaterialNotFound(clarification, start);
   }
@@ -4025,13 +4093,18 @@ ${context.context}
 
 Ответ (на русском языке):`
       : buildUserMessage(context.context, ragQuery.query);
+  const documentInstruction = productDocumentType === "passport"
+    ? "\nДля вопросов о гарантии используй положения о гарантии. Сохрани срок, момент его отсчёта и применимые условия. Срок службы и срок хранения указывай только по запросу."
+    : productDocumentType === "instruction"
+      ? "\nДля вопросов о температуре укладки ищи условия, относящиеся к укладке трубы. Укажи, к чему относится температура. Параметры эксплуатации, хранения и сварки указывай только по запросу."
+      : "";
   const userMessage = sourceMessage + `
 
 ОБЯЗАТЕЛЬНОЕ УТОЧНЕНИЕ ОБЛАСТИ ОТВЕТА:
 Дай развёрнутый ответ строго по заданной теме. Полнота означает все относящиеся к вопросу условия, шаги, ограничения и числовые значения, а не все данные из найденного документа.
 Не добавляй номенклатуру, гарантии, маркировку и таблицы характеристик, если они не нужны для ответа на заданный вопрос. Не копируй служебные метки «Товар:», номера чанков и заголовки страниц.
 Для монтажа используй относящиеся к монтажу разделы инструкций и технических паспортов, включая продолжения списков на следующих страницах. Сохраняй последовательность, температуры, единицы измерения и предупреждения. Оформи ответ связным объяснением и списком требований.
-Если данных по теме недостаточно, явно укажи, чего именно не хватает. Не заполняй ответ посторонними разделами. Это уточнение имеет приоритет над указаниями выше о выводе всех таблиц и всех строк.`;
+Если данных по теме недостаточно, явно укажи, чего именно не хватает. Не заполняй ответ посторонними разделами. Это уточнение имеет приоритет над указаниями выше о выводе всех таблиц и всех строк.` + documentInstruction;
 
   // Debug logging: log user message preview
   if (config.logging?.enabled) {

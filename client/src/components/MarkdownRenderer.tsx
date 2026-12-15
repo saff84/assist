@@ -28,6 +28,11 @@ export function MarkdownRenderer({
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
+          img: ({ node, alt, ...props }) => alt === "" ? (
+            <img {...props} alt="" width={24} height={24} loading="lazy" referrerPolicy="no-referrer"
+              style={{ display: "inline-block", width: 24, height: 24, objectFit: "contain", verticalAlign: "middle", margin: 0 }}
+              onError={event => { event.currentTarget.hidden = true; event.currentTarget.style.display = "none"; }} />
+          ) : <img {...props} alt={alt} />,
           table: ({ node, ...props }) => (
             <div className="my-2 min-w-0 max-w-full">
               <div className="mb-1 text-xs text-muted-foreground">Широкую таблицу можно прокрутить влево и вправо.</div>

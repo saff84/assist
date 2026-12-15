@@ -12,13 +12,15 @@ export async function listIntentRecommendations() {
     const decision=trace.classification;
     if(trace.method!=="llm"||trace.outcome!=="answer"||!decision||decision.confidence<0.75||!decision.suggestedTerms.length)continue;
     const matched=resolveQueryRoute(trace.query,config);
-    if(matched && matched.target===decision.targets[0])continue;
+    if(matched && (matched.search || matched.target===decision.targets[0]))continue;
     const terms=Array.from(new Set(decision.suggestedTerms.map(term=>term.trim().toLowerCase()))).sort();
     const id=createHash("sha256").update(JSON.stringify([decision.targets,terms])).digest("hex");
     try{await fs.access(path.join(root,id+".json"));continue;}catch(error){if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;}
     const previous=grouped.get(id);
     if(previous){previous.count++;if(previous.examples.length<3)previous.examples.push(trace.query);continue;}
-    const existing=config.rules.find(rule=>rule.enabled && rule.target===decision.targets[0] && JSON.stringify(rule.additionalTargets??[])===JSON.stringify(decision.targets.slice(1)));
+    const existing=config.rules.find(rule=>rule.enabled && !rule.search && !rule.additionalGroups?.length &&
+      !rule.excludedTerms?.length && rule.target===decision.targets[0] &&
+      JSON.stringify(rule.additionalTargets??[])===JSON.stringify(decision.targets.slice(1)));
     grouped.set(id,{id,target:decision.targets[0],additionalTargets:decision.targets.slice(1),terms,examples:[trace.query],count:1,reason:decision.reason,existingRuleId:existing?.id,existingRuleName:existing?.name});
   }
   return Array.from(grouped.values()).sort((a,b)=>b.count-a.count);

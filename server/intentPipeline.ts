@@ -1,7 +1,7 @@
 import type { RAGQuery, RAGResponse } from "./ragModule";
 import type { RAGOptions, DocumentType } from "./rag/types";
 import { readQueryRouting } from "./queryRoutingStore";
-import { formatLinkReply, resolveQueryRoute, routeDocumentTypes } from "../shared/queryRouting";
+import { formatRuleReply, isProductDocumentRoute, resolveQueryRoute, routeDocumentTypes, type RouteTarget } from "../shared/queryRouting";
 import { classifyQueryIntent } from "./intentClassifier";
 import { createIntentTrace, listIntentTraces, recordIntentStage, runWithIntentTrace, saveIntentTrace, saveIntentTraceAnswer, trackIntentStage } from "./intentTrace";
 import { intentStageLabels } from "../shared/intentProcessing";
@@ -28,17 +28,28 @@ export async function runIntentPipeline(
         return {response:competitorAlternativeReply,sources:[],responseTime:Date.now()-start,tokensUsed:0};
       }
       const rule=await trackIntentStage("rules","Проверка правил администратора",async()=>resolveQueryRoute(ragQuery.query,config));
-      if (rule?.linkReply) {
+      const ruleReply = formatRuleReply(rule);
+      if (rule && ruleReply !== undefined) {
         trace.method = "rule";
         trace.searchQuery = ragQuery.query;
         const ruleStage = trace.stages.find(stage => stage.stage === "rules");
         if (ruleStage) ruleStage.detail = `Правило «${rule.ruleName}», совпадение «${rule.term}»`;
-        recordIntentStage("response", "success", "Показана ссылка из правила");
-        return { response: formatLinkReply(rule.linkReply), sources: [], responseTime: Date.now() - start, tokensUsed: 0 };
+        recordIntentStage("response", "success", rule.priceReply ? "Показаны ссылки на цены" : "Показана ссылка из правила");
+        return { response: ruleReply, sources: [], responseTime: Date.now() - start, tokensUsed: 0 };
       }
       if(!rule)trace.stages[trace.stages.length-1].detail=config.enabled?"Ни одно правило не совпало":"Автоматическая маршрутизация выключена";
       const history=trace.sessionHash?(await listIntentTraces()).filter(item=>item.sessionHash===trace.sessionHash).slice(0,3):[];
       const previous=history[0];
+      const looksLikeProductReply = ragQuery.query.trim().split(/\s+/).length<=12 &&
+        !/\?|^(?:как|что|где|когда|почему|сколько|зачем|можно)\s/i.test(ragQuery.query.trim());
+      const previousDocumentRule = !rule && !options?.forceDocumentType && looksLikeProductReply && previous?.outcome==="clarification"
+        ? resolveQueryRoute(previous.searchQuery??previous.query,config) : null;
+      const continueDocumentRule = !!previousDocumentRule && (
+        (previous?.method==="rule" && previousDocumentRule.search?.action==="answer" &&
+          (previousDocumentRule.search.bindProduct || previousDocumentRule.search.onMissing==="clarify")) ||
+        (previousDocumentRule.target === previous?.targets[0] && isProductDocumentRoute(previousDocumentRule.target))
+      );
+      const configuredSearch = rule?.search ?? (continueDocumentRule ? previousDocumentRule.search : undefined);
       const bareTask=/^(?:(?:общее|общие|технические)\s+)?(?:характеристики|описание|параметры|размеры|подбор|монтаж|совместимость)[.!?]*$/i.test(ragQuery.query.trim());
       const inheritedProduct=bareTask?previous?.product:undefined;
       const previousModelQuery=previous?(modelCodes(previous.query).length===1?previous.query:previous.searchQuery??previous.query):"";
@@ -48,7 +59,7 @@ export async function runIntentPipeline(
       } else if(bareTask&&previous&&modelCodes(previousModelQuery).length===1) {
         ragQuery={...ragQuery,query:`${ragQuery.query}\nПредыдущий товар: ${previousModelQuery}`};
       }
-      if(assortmentFamily(ragQuery.query) && (!options?.forceDocumentType || options.forceDocumentType==="catalog") && (!rule || rule.target==="catalog")) {
+      if(!configuredSearch && assortmentFamily(ragQuery.query) && (!options?.forceDocumentType || options.forceDocumentType==="catalog") && (!rule || rule.target==="catalog")) {
         trace.method=rule?"rule":"product";trace.targets=["catalog"];trace.searchQuery=ragQuery.query;
         const overview=await trackIntentStage("retrieval","Сбор групп и линеек из индексированных каталогов",()=>catalogAssortmentResponse(ragQuery.query));
         if(overview) {
@@ -64,7 +75,7 @@ export async function runIntentPipeline(
       const productAnswerFollowup=previous?.outcome==="clarification"&&isTaskSelection(previous.query)&&isProductOnlyQuery(ragQuery.query)
         ? `${ragQuery.query}\nЗадача пользователя: ${previous.query}`:null;
       const subjectStarted=Date.now();
-      const resolvedSubject=!options?.forceDocumentType&&config.enabled?await resolveCatalogSubject(ragQuery.query):null;
+      const resolvedSubject=!configuredSearch&&!options?.forceDocumentType&&config.enabled?await resolveCatalogSubject(ragQuery.query):null;
       if(resolvedSubject) {
         recordIntentStage("retrieval","success",`Название изделия уточнено по каталогу: ${resolvedSubject}`,Date.now()-subjectStarted);
         ragQuery={...ragQuery,query:`${ragQuery.query}\nТовар из каталога: ${resolvedSubject}`};
@@ -72,7 +83,7 @@ export async function runIntentPipeline(
       const taskFollowup=productAnswerFollowup??(previous?.outcome==="clarification"&&isTaskSelection(ragQuery.query)
         ? `${previous.searchQuery??previous.query}\nВопрос пользователя: ${ragQuery.query}`:null);
       const pureModel=modelCodes(ragQuery.query).length===1&&ragQuery.query.trim().replace(/[«»"'\s‐‑–—-]/g,"").toUpperCase().replace(/Н/g,"H")===modelCodes(ragQuery.query)[0].replace(/-/g,"");
-      if(!productAnswerFollowup&&!options?.forceDocumentType && (isProductOnlyQuery(ragQuery.query)||pureModel) && (!rule||["catalog","installation","instruction"].includes(rule.target))) {
+      if(!configuredSearch&&!continueDocumentRule&&!productAnswerFollowup&&!options?.forceDocumentType && (isProductOnlyQuery(ragQuery.query)||pureModel) && (!rule||["catalog","installation","instruction"].includes(rule.target))) {
         if(pureModel) {
           const match=await trackIntentStage("sku","Определение точной модели в каталоге",()=>resolveCatalogProductScope(ragQuery.query));
           if(match.scope)trace.product=match.scope;
@@ -86,16 +97,26 @@ export async function runIntentPipeline(
       }
       let query=ragQuery;
       const compareSources=isSourceComparison(ragQuery.query);
-      if(compareSources) {
+      if(compareSources && !configuredSearch && !isProductDocumentRoute(rule?.target ?? "")) {
         trace.method="product";trace.targets=["catalog","installation"];
       } else if(rule) {
         trace.method="rule";trace.targets=[rule.target,...rule.additionalTargets];
         const ruleStage=trace.stages.find(stage=>stage.stage==="rules");
         if(ruleStage)ruleStage.detail=`Правило «${rule.ruleName}», совпадение «${rule.term}»`;
-        if(trace.sessionHash && /(?:^|\s)(?:е[её]|его|их|этого|этой|него|не[её]|это|они|он|она)(?:[?.,!]|\s|$)/i.test(ragQuery.query)) {
+        const strictDocument = isProductDocumentRoute(rule.target) || (configuredSearch?.action==="answer" && configuredSearch.bindProduct);
+        const refersToProduct = /(?:^|\s)(?:е[её]|его|их|этого|этой|него|не[её]|это|они|он|она)(?:[?.,!]|\s|$)/i.test(ragQuery.query);
+        const warrantyFollowup = strictDocument && /^(?:а\s+)?(?:какая\s+)?гарантия[?\s]*$/i.test(ragQuery.query);
+        if(trace.sessionHash && (refersToProduct || warrantyFollowup)) {
           const context=history.find(item=>item.outcome==="answer");
-          if(context)query={...ragQuery,query:`${ragQuery.query}\nКонтекст предыдущего вопроса: ${(context.searchQuery??context.query).slice(0,2000)}`};
+          if(context) {
+            const subject = (context.searchQuery??context.query).slice(0,2000);
+            query={...ragQuery,query:`${ragQuery.query}\n${strictDocument ? context.product?.name ?? subject : `Контекст предыдущего вопроса: ${subject}`}`};
+          }
         }
+      } else if(continueDocumentRule && previous && previousDocumentRule) {
+        trace.method="rule";trace.targets=[previousDocumentRule.target];
+        const originalQuestion=(previous.searchQuery??previous.query).split("\n")[0];
+        query={...ragQuery,query:`${originalQuestion}\n${ragQuery.query}`};
       } else if(options?.forceDocumentType) {
         trace.method="manual";trace.targets=[options.forceDocumentType];
       } else if(productAnswerFollowup||resolvedSubject||inheritedProduct) {
@@ -125,9 +146,10 @@ export async function runIntentPipeline(
         }
         query={...ragQuery,query:decision.searchQuery};
       } else {trace.targets=[options?.forceDocumentType??"company"];}
-      if(taskFollowup)query={...query,query:taskFollowup};
+      if(configuredSearch)trace.targets=[...configuredSearch.sources];
+      if(taskFollowup && !configuredSearch && !trace.targets.some(isProductDocumentRoute))query={...query,query:taskFollowup};
       trace.searchQuery=query.query;
-      const policy=productSourcePolicy(query.query,trace.targets as any,config);
+      const policy=configuredSearch?null:productSourcePolicy(query.query,trace.targets as any,config);
       if(policy) {
         trace.targets=policy.targets;trace.sourcePolicy=policy.reason;
         recordIntentStage("rules","success",policy.reason);
@@ -147,10 +169,18 @@ export async function runIntentPipeline(
           trace.searchQuery=query.query;
         }
       }
-      const targets=trace.targets as DocumentType[];
+      const targets=trace.targets as Array<RouteTarget | DocumentType>;
+      const allowedDocumentTypes=Array.from(new Set(configuredSearch?.sources ?? targets.flatMap(routeDocumentTypes)));
+      const productDocumentType=configuredSearch?undefined:targets[0]==="passport_content"?"passport":
+        targets[0]==="mounting_instruction"?"instruction":undefined;
       options={...options,requireSynthesis:trace.method==="llm"||trace.method==="rule"||trace.method==="product"||options?.requireSynthesis,
         productScope:targets.length===1&&targets[0]==="catalog"?trace.product:undefined,
-        forceDocumentType:targets[0],allowedDocumentTypes:Array.from(new Set(targets.flatMap(target=>routeDocumentTypes(target as any))))};
+        productDocumentType,
+        searchDocumentText:configuredSearch?.action==="answer",
+        bindProductDocuments:configuredSearch?.action==="answer" && configuredSearch.bindProduct,
+        ruleMissing:configuredSearch?.action==="answer"
+          ? configuredSearch.onMissing ?? (configuredSearch.bindProduct ? "clarify" : "report") : undefined,
+        forceDocumentType:allowedDocumentTypes[0],allowedDocumentTypes};
       const response=await executeRAGQuery(query,options);
       if(response.needsClarification) {
         trace.outcome="clarification";trace.clarificationQuestion=response.response;

@@ -2,6 +2,53 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("./catalogProductScope",()=>({resolveCatalogProductScope:vi.fn().mockResolvedValue({})}));
 import { resolveCatalogProductScope } from "./catalogProductScope";
 const dpvScope={name:"Автоматический балансировочный клапан DPV",model:"DPV",sections:[{documentId:10,sectionPath:"1.1"}]};
+it("uses the explicitly selected sources, including standalone installation markdown", async () => {
+  vi.mocked(readQueryRouting).mockResolvedValueOnce({...defaultQueryRouting,
+    rules:[{id:"configurable",name:"Монтаж",enabled:true,terms:["температур*"],target:"catalog",
+      search:{action:"answer",sources:["installation"],bindProduct:false}}]});
+  const execute=vi.fn().mockResolvedValue(result);
+  await runIntentPipeline(input("При какой температуре укладывается труба?"),undefined,execute);
+  expect(execute).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({
+    forceDocumentType:"installation",allowedDocumentTypes:["installation"],searchDocumentText:true,bindProductDocuments:false,
+  }));
+});
+
+it("can combine product-bound passports and instructions", async () => {
+  vi.mocked(readQueryRouting).mockResolvedValueOnce({...defaultQueryRouting,
+    rules:[{id:"configurable",name:"Правило DPV",enabled:true,terms:["гарант*"],target:"company",
+      search:{action:"answer",sources:["passport","instruction"],bindProduct:true}}]});
+  const execute=vi.fn().mockResolvedValue(result);
+  await runIntentPipeline(input("Какая гарантия на DPV?"),undefined,execute);
+  expect(execute).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({
+    allowedDocumentTypes:["passport","instruction"],searchDocumentText:true,bindProductDocuments:true,
+  }));
+});
+it.each([
+  ["passport_content", "passport", "гарант*", "Какая гарантия на DPV?"],
+  ["mounting_instruction", "instruction", "уклад*", "При какой температуре укладывается труба?"],
+] as const)("routes %s to one document type", async (target, docType, term, query) => {
+  vi.mocked(readQueryRouting).mockResolvedValueOnce({...defaultQueryRouting,
+    rules:[{id:target,name:target,enabled:true,terms:[term],target}]});
+  const execute=vi.fn().mockResolvedValue(result);
+  await runIntentPipeline(input(query),undefined,execute);
+  expect(execute).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({
+    forceDocumentType:docType,allowedDocumentTypes:[docType],productDocumentType:docType,requireSynthesis:true,
+  }));
+  expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
+
+it("keeps the passport search when the user replies with a model", async () => {
+  const previous=createIntentTrace("Какая гарантия?","test","a");
+  previous.targets=["passport_content"];
+  previous.outcome="clarification";
+  vi.mocked(listIntentTraces).mockResolvedValueOnce([previous]);
+  vi.mocked(readQueryRouting).mockResolvedValueOnce({...defaultQueryRouting,
+    rules:[{id:"warranty",name:"Гарантия",enabled:true,terms:["гарант*"],target:"passport_content"}]});
+  const execute=vi.fn().mockResolvedValue(result);
+  await runIntentPipeline(input("DPV"),undefined,execute);
+  expect(execute).toHaveBeenCalledWith(expect.objectContaining({query:"Какая гарантия?\nDPV"}),
+    expect.objectContaining({allowedDocumentTypes:["passport"],productDocumentType:"passport"}));
+});
 it("honors an explicit source comparison instead of the passport download rule",async()=>{
   const execute=vi.fn().mockResolvedValue(result);
   await runIntentPipeline(input("сравни характеристики DPV в каталоге и паспорте"),undefined,execute);
@@ -87,6 +134,32 @@ it("uses the first matching link rule before document search", async () => {
   const execute = vi.fn();
   const reply = await runIntentPipeline(input("Потёк кран после монтажа"), undefined, execute);
   expect(reply.response).toBe("<https://example.com/warranty>");
+  expect(execute).not.toHaveBeenCalled();
+  expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
+it("returns one wholesale link and multiple retail links with optional logos", async () => {
+  vi.mocked(readQueryRouting).mockResolvedValueOnce({
+    ...defaultQueryRouting,
+    rules: [{
+      id: "prices", name: "Цены", enabled: true, target: "catalog",
+      terms: ["сколько стоит"],
+      priceReply: {
+        wholesaleUrl: "https://example.com/wholesale",
+        stores: [
+          { name: "Магазин А", url: "https://example.com/store-a", logoUrl: "https://example.com/logo.png" },
+          { name: "Магазин Б", url: "https://example.com/store-b" },
+        ],
+      },
+    }],
+  });
+  const execute = vi.fn();
+  const reply = await runIntentPipeline(input("Сколько стоит этот кран?"), undefined, execute);
+  expect(reply.response).toBe([
+    "### Оптовые цены",
+    "[Посмотреть оптовые цены](<https://example.com/wholesale>)",
+    "### Розничные цены",
+    "- [![](<https://example.com/logo.png>) Магазин А](<https://example.com/store-a>)\n- [Магазин Б](<https://example.com/store-b>)",
+  ].join("\n\n"));
   expect(execute).not.toHaveBeenCalled();
   expect(classifyQueryIntent).not.toHaveBeenCalled();
 });
