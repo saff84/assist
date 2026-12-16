@@ -12,7 +12,7 @@ import { resolveProductDocument } from "./rag/productDocumentScope";
 import { canBindProductSource, type DocumentSource } from "../shared/queryRouting";
 import { retrievalScopeWhere, scopedProductBundle } from "./rag/sourceScope";
 import { chunkInProductScope, hasSiblingModel, modelCodes } from "../shared/productScope";
-import { eq, desc, sql } from "drizzle-orm";
+import { and, eq, desc, sql } from "drizzle-orm";
 
 import {
   chatHistory,
@@ -297,8 +297,7 @@ async function fetchRawChunks(
   const modelTitlePriority = requestedModels.length === 1
     ? [sql`CASE WHEN LOCATE(${requestedModels[0].toLowerCase()}, LOWER(COALESCE(${documents.title}, ${documents.filename}))) > 0 THEN 0 ELSE 1 END`]
     : [];
-  const rows = await db
-    .select({
+  const chunkColumns = {
       id: documentChunks.id,
       documentId: documentChunks.documentId,
       content: documentChunks.content,
@@ -313,7 +312,9 @@ async function fetchRawChunks(
       processingType: documents.processingType,
       filename: documents.filename,
       title: documents.title,
-    })
+  };
+  const rows = await db
+    .select(chunkColumns)
     .from(documentChunks)
     .innerJoin(documents, eq(documentChunks.documentId, documents.id))
     .where(retrievalScopeWhere(options))
@@ -385,13 +386,42 @@ async function fetchRawChunks(
   }));
 
   const supplementalChunks: typeof rows = [];
+  const passportWithIndexedMarkdown = new Set<number>();
   let supplementalChunkId = 0;
   for (const id of options?.supplementalPdfIds ?? options?.documentIds ?? []) {
-    if (rows.some(row => row.documentId === id)) continue;
+    if (rows.some(row => row.documentId === id && row.docType !== "passport")) continue;
     const doc = await documentDb.getDocumentById(id);
     if (doc?.status === "indexed" && doc.docType === "passport" && doc.fileType === "pdf") {
       try {
-        const { installationPath } = await import("./installationKnowledge");
+        const { matchesPassportSource, installationPath, passportSourceHash } = await import("./installationKnowledge");
+        const [derived] = await db.select({
+          id: documents.id,
+          downloadFilename: documents.downloadFilename,
+          contentHash: documents.contentHash,
+          documentMetadata: documents.documentMetadata,
+        }).from(documents).where(and(
+          eq(documents.filename, `passport-${id}.md`),
+          eq(documents.docType, "installation"),
+          eq(documents.fileType, "md"),
+          eq(documents.status, "indexed"),
+        )).limit(1);
+        if (derived && matchesPassportSource(derived, passportSourceHash(doc))) {
+          const chunks = await db.select(chunkColumns).from(documentChunks)
+            .innerJoin(documents, eq(documentChunks.documentId, documents.id))
+            .where(and(eq(documents.id, derived.id), eq(documents.status, "indexed")))
+            .orderBy(documentChunks.chunkIndex)
+            .limit(Math.max(config.retrieval.maxInitialChunks, 500));
+          if (chunks.length) {
+            passportWithIndexedMarkdown.add(id);
+            meta.set(id, {id, filename:doc.filename, title:doc.title, docType:"passport", processingType:"passport"});
+            supplementalChunks.push(...chunks.map(chunk => ({
+              ...chunk, id:--supplementalChunkId, documentId:id, filename:doc.filename, title:doc.title,
+              docType:"passport" as const, processingType:"passport" as const,
+            })));
+            continue;
+          }
+        }
+        if (rows.some(row => row.documentId === id)) continue;
         const { pdfToMarkdown } = await import("./pdfMarkdown");
         const markdown = await pdfToMarkdown(installationPath(doc.id, doc.filename), doc.title ?? doc.filename);
         const chunks = markdown.split(/^## Страница (\d+)\s*$/m).slice(1);
@@ -414,7 +444,7 @@ async function fetchRawChunks(
   }
 
   return {
-    chunks: [...rows, ...supplementalChunks, ...faqAsChunks],
+    chunks: [...rows.filter(row => !passportWithIndexedMarkdown.has(row.documentId)), ...supplementalChunks, ...faqAsChunks],
     documentMeta: meta,
   };
 }
@@ -632,6 +662,11 @@ function computeBoosts(
   const reasons: string[] = [];
   let total = 0;
   const queryTokenSet = new Set(queryTokens);
+  if (document.docType === "passport" && /гарант/i.test(queryNormalized) &&
+      /гаранти(?:я|и|ю)|гарантий|гаранти[йи]н/i.test(chunk.content)) {
+    total += 0.3;
+    reasons.push("passport_warranty");
+  }
 
   // Lightweight synonym expansion for better section matching (esp. passports)
   const manufacturerQuery =
@@ -3463,8 +3498,21 @@ async function executeRAGQuery(
     return processCompanyKnowledgeQuery(ragQuery, config, start);
   }
 
-  // Certificates & passports: file search by title → preview + download (no chunk RAG)
-  if (!options?.searchDocumentText && !options?.productDocumentType && (forcedDocType === "certificate" || forcedDocType === "passport")) {
+  const fileSearch = !options?.searchDocumentText && !options?.productDocumentType;
+  if (fileSearch && forcedDocType === "passport") {
+    const stopwords = createStopwordSet(config.retrieval.stopwords.extra ?? []);
+    const selection = await trackIntentStage("retrieval", "Поиск PDF паспорта изделия", () =>
+      resolveProductDocument(ragQuery.query, "passport", stopwords));
+    if (!selection.document) return replyMaterialNotFound(selection.message, start);
+    const doc = selection.document;
+    const response = `Паспорт изделия «${doc.title?.trim() || doc.filename}» доступен для скачивания.`;
+    return {
+      response, sources: [],
+      attachments: [toDocumentAttachment({...doc, downloadFilename:null})],
+      responseTime: Date.now()-start, tokensUsed: Math.ceil(response.length/TOKEN_CHAR_RATIO),
+    };
+  }
+  if (fileSearch && forcedDocType === "certificate") {
     const stopwords = createStopwordSet(config.retrieval.stopwords.extra ?? []);
     const skus = extractDocumentSkus(ragQuery.query);
     let resolutionPrefix = "";
@@ -3547,7 +3595,7 @@ async function executeRAGQuery(
     const stopwords = createStopwordSet(config.retrieval.stopwords.extra ?? []);
     const selection = await trackIntentStage("retrieval", "Поиск подходящего паспорта", () =>
       resolveProductDocument(ragQuery.query, "passport", stopwords));
-    if (selection.document && !selection.document.chunksCount) {
+    if (selection.document) {
       options = {...options, supplementalPdfIds: [selection.document.id]};
     }
   }

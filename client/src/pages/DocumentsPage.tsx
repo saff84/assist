@@ -1,5 +1,6 @@
 import { InstallationDraftButton } from "@/components/InstallationDraftButton";
 import { PassportRepairButton } from "@/components/PassportRepairButton";
+import { PassportBatchRepair } from "@/components/PassportBatchRepair";
 import { ReviewRecoveryButton } from "@/components/ReviewRecoveryButton";
 import { canRecoverInstallationReview } from "@shared/documentReview";
 import { useState, useRef, useEffect, useMemo } from "react";
@@ -29,6 +30,9 @@ type ProcessingType =
   | "installation"
   | "manual";
 
+const awaitsReview = (doc: {status: string; docType: string | null; processingMessage?: string | null}) =>
+  doc.status === "processing" && doc.docType === "installation" && Boolean(doc.processingMessage?.includes("Ожидает проверки"));
+
 export default function DocumentsPage() {
   const [recoveringReviews, setRecoveringReviews] = useState(false);
   const [isUploadDialogOpen, setIsUploadDialogOpen] = useState(false);
@@ -41,6 +45,8 @@ export default function DocumentsPage() {
   const [shouldPoll, setShouldPoll] = useState(false);
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState<string>("all");
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const [selectedPassports, setSelectedPassports] = useState<number[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const companionInputRef = useRef<HTMLInputElement>(null);
   const [, setLocation] = useLocation();
@@ -411,14 +417,17 @@ export default function DocumentsPage() {
   }, []);
 
   const filteredDocuments = useMemo(() => {
-    const list = [...(documents ?? [])].sort((a, b) => Number(b.status === "failed") - Number(a.status === "failed"));
+    const list = (documents ?? []).filter(doc => !reviewOnly || awaitsReview(doc))
+      .sort((a, b) => Number(b.status === "failed") - Number(a.status === "failed"));
     const q = search.trim().toLowerCase();
     if (!q) return list;
     return list.filter((d) => {
       const hay = `${d.title ?? ""} ${d.filename ?? ""}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [documents, search]);
+  }, [documents, search, reviewOnly]);
+  const visiblePassportIds = filteredDocuments.filter(doc =>
+    doc.docType === "passport" && doc.fileType === "pdf" && doc.status === "indexed").map(doc => doc.id);
 
   const errorDocuments = useMemo(() => (documents ?? []).filter(doc => doc.status === "failed"), [documents]);
   const recoverableDocuments = useMemo(() => (documents ?? []).filter(canRecoverInstallationReview), [documents]);
@@ -460,7 +469,7 @@ export default function DocumentsPage() {
     let chunks = 0;
     list.forEach((d) => {
       if (d.status === "indexed") indexed += 1;
-      else if (d.status === "processing" && d.docType === "installation" && d.processingMessage?.includes("Ожидает проверки")) awaitingReview += 1;
+      else if (awaitsReview(d)) awaitingReview += 1;
       else if (d.status === "processing") processing += 1;
       else if (d.status === "failed") failed += 1;
       chunks += Number(d.chunksCount ?? 0);
@@ -495,7 +504,7 @@ export default function DocumentsPage() {
     const showFilename = displayTitle !== doc.filename;
     const canUseDoc = doc.status === "indexed";
     const review = doc.documentMetadata?.customFields?.installationReview;
-    const awaitingReview = doc.status === "processing" && doc.docType === "installation" && doc.processingMessage?.includes("Ожидает проверки");
+    const awaitingReview = awaitsReview(doc);
     const statusLabel = awaitingReview
       ? "Ожидает проверки"
       : doc.status === "indexed"
@@ -512,6 +521,13 @@ export default function DocumentsPage() {
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               {getStatusIcon(doc.status)}
               <span>{statusLabel}</span>
+              {doc.docType === "passport" && doc.fileType === "pdf" && canUseDoc &&
+                <input type="checkbox" className="ml-auto size-4" checked={selectedPassports.includes(doc.id)}
+                  aria-label={`Выбрать паспорт «${displayTitle}» для обновления`}
+                  onChange={event => {
+                    const checked = event.target.checked;
+                    setSelectedPassports(ids => checked ? [...ids, doc.id] : ids.filter(id => id !== doc.id));
+                  }}/>}
             </div>
             <div className="min-w-0 space-y-1">
               <CardTitle className="text-base font-semibold leading-6 [overflow-wrap:anywhere]" title={displayTitle}>
@@ -528,6 +544,7 @@ export default function DocumentsPage() {
                 (doc.docType === "installation" && doc.fileType === "md" && (doc.downloadFilename || /^passport-\d+\.md$/.test(doc.filename)))) &&
                 <PassportRepairButton id={doc.id} />}
               {doc.docType === "installation" && doc.fileType === "md" && <InstallationDraftButton id={doc.id} />}
+              {doc.docType === "passport" && doc.fileType === "pdf" && <InstallationDraftButton id={doc.id} passport />}
               <Button
                 variant="outline"
                 size="icon"
@@ -1095,7 +1112,13 @@ export default function DocumentsPage() {
                 <Badge variant="secondary">Всего: {overallStats.total}</Badge>
                 <Badge variant="outline">Проиндексировано: {overallStats.indexed}</Badge>
                 <Badge variant="outline">В обработке: {overallStats.processing}</Badge>
-                <Badge variant="outline">Ожидают проверки: {overallStats.awaitingReview}</Badge>
+                <button type="button" aria-pressed={reviewOnly} onClick={() => {
+                  setReviewOnly(!reviewOnly);
+                  setActiveTab("all");
+                  setSearch("");
+                }}>
+                  <Badge variant={reviewOnly ? "default" : "outline"}>Ожидают проверки: {overallStats.awaitingReview}</Badge>
+                </button>
                 <button type="button" onClick={() => document.getElementById("document-errors")?.scrollIntoView({ behavior: "smooth", block: "start" })} aria-label="Показать документы с ошибками">
                 <Badge variant={overallStats.failed > 0 ? "destructive" : "outline"}>
                   Ошибки: {overallStats.failed}
@@ -1119,7 +1142,7 @@ export default function DocumentsPage() {
           </CardContent>
         </Card>
 
-        {errorDocuments.length > 0 && (
+        {!reviewOnly && errorDocuments.length > 0 && (
           <Card id="document-errors" className="border-destructive/60 scroll-mt-6">
             <CardHeader className="pb-3">
               <CardTitle className="flex items-center gap-2 text-lg"><AlertCircle className="h-5 w-5 text-destructive" />Ошибки документов: {errorDocuments.length}</CardTitle>
@@ -1134,7 +1157,7 @@ export default function DocumentsPage() {
                     <div className="flex flex-wrap gap-2">
                       <Button size="sm" variant="outline" onClick={() => setLocation(`/documents/${doc.id}`)}>Открыть документ</Button>
                       <Button size="sm" variant="outline" onClick={() => {
-                        setSearch(""); setActiveTab(doc.docType ?? "general");
+                        setSearch(""); setReviewOnly(false); setActiveTab(doc.docType ?? "general");
                         requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById(`document-${doc.id}`)?.scrollIntoView({ behavior: "smooth", block: "start" })));
                       }}>Показать в разделе</Button>
                     </div>
@@ -1146,7 +1169,7 @@ export default function DocumentsPage() {
           </Card>
         )}
 
-        {(recoverableDocuments.length > 0 || recoveringReviews) && (
+        {!reviewOnly && (recoverableDocuments.length > 0 || recoveringReviews) && (
           <Card className="border-amber-500/50">
             <CardHeader className="pb-3"><CardTitle className="text-lg">Ранее проверенные документы: {recoverableDocuments.length}</CardTitle>
               <CardDescription>У этих документов сохранена проверенная версия или сведения о прежней индексации. Можно восстановить индекс без повторной ручной проверки каждого файла.</CardDescription>
@@ -1157,6 +1180,16 @@ export default function DocumentsPage() {
             </CardContent>
           </Card>
         )}
+
+        <PassportBatchRepair selected={selectedPassports} visibleIds={visiblePassportIds}
+          showSelection={!reviewOnly && (activeTab === "all" || activeTab === "passport") && Boolean(visiblePassportIds.length || selectedPassports.length)}
+          onSelectVisible={() => setSelectedPassports(ids => [...new Set([...ids, ...visiblePassportIds])])}
+          onClear={() => setSelectedPassports([])}/>
+
+        {reviewOnly && <div className="flex items-center gap-3 text-sm">
+          <span>{overallStats.awaitingReview ? "Показаны документы, ожидающие проверки" : "Нет документов, ожидающих проверки"}</span>
+          <Button size="sm" variant="ghost" onClick={() => setReviewOnly(false)}>Показать все документы</Button>
+        </div>}
 
         {isLoading ? (
           <Card>

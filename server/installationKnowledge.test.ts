@@ -95,6 +95,30 @@ beforeEach(() => {
 });
 
 describe("installation knowledge lifecycle", () => {
+  it("creates the derived Markdown for a passport without one", async () => {
+    vi.mocked(docs.getAllDocuments).mockResolvedValueOnce([]);
+    vi.mocked(docs.createDocument).mockResolvedValueOnce(21);
+    await expect(preparePassportKnowledge(10, {force:true})).resolves.toMatchObject({id:21, state:"review"});
+    expect(docs.createDocument).toHaveBeenCalledWith(expect.objectContaining({filename:"passport-10.md", docType:"installation"}));
+  });
+
+  it("reuses linked Markdown on repair when the same scan has no extractable text", async () => {
+    vi.mocked(docs.getAllDocuments).mockResolvedValueOnce([{...derived, contentHash:passportKnowledgeHash("new")}] as any);
+    vi.mocked(pdfToMarkdown).mockRejectedValueOnce(new Error("OCR"));
+    await expect(preparePassportKnowledge(10, {force:true})).resolves.toMatchObject({id:20, reusedMarkdown:true});
+    expect(docs.deleteDocumentChunks).not.toHaveBeenCalled();
+  });
+
+  it("binds manually entered text to a scanned passport without parsing the PDF", async () => {
+    const markdown = "# Гарантия\n\nТекст перенесён с пятой страницы.";
+    await expect(preparePassportKnowledge(10, {markdown})).resolves.toEqual({id:20, state:"review"});
+    expect(pdfToMarkdown).not.toHaveBeenCalled();
+    expect(fs.writeFileSync).toHaveBeenCalledWith(expect.stringContaining("passport-10.md"), markdown, "utf8");
+    expect(docs.updateDocumentMetadata).toHaveBeenCalledWith(20, expect.objectContaining({
+      customFields:expect.objectContaining({installationSourceHash:"new"}),
+    }));
+  });
+
   it("creates a review draft and invalidates previous chunks on PDF changes", async () => {
     expect(await preparePassportKnowledge(10)).toEqual({
       id: 20,

@@ -27,6 +27,21 @@ export function passportKnowledgeHash(pdfHash: string | null) {
     .digest("hex");
 }
 
+export function passportSourceHash(doc: {id: number; filename: string; contentHash: string | null}) {
+  return doc.contentHash ?? crypto.createHash("sha256").update(fs.readFileSync(installationPath(doc.id, doc.filename))).digest("hex");
+}
+
+export function matchesPassportSource(
+  derived: Parameters<typeof hasSamePassportSource>[0] & {id: number; downloadFilename: string | null},
+  sourceHash: string
+): boolean {
+  if (hasSamePassportSource(derived, sourceHash)) return true;
+  if (derived.documentMetadata?.customFields?.installationSourceHash || !derived.downloadFilename) return false;
+  const companion = installationPath(derived.id, `download_${derived.downloadFilename}`);
+  if (!fs.existsSync(companion)) return false;
+  return crypto.createHash("sha256").update(fs.readFileSync(companion)).digest("hex") === sourceHash;
+}
+
 /** Converter upgrades must not erase a reviewed MD or the user's draft edits. */
 export function hasSamePassportSource(
   derived: {
@@ -57,7 +72,7 @@ const convertingPassports = new Set<number>();
 /** One derived MD per passport; original PDF remains searchable in Passports. */
 export async function preparePassportKnowledge(
   passportId: number,
-  options: { force?: boolean } = {}
+  options: { force?: boolean; markdown?: string } = {}
 ) {
   if (convertingPassports.has(passportId))
     throw new Error("Этот паспорт уже преобразуется в Markdown");
@@ -71,20 +86,22 @@ export async function preparePassportKnowledge(
 
 async function buildPassportKnowledge(
   passportId: number,
-  options: { force?: boolean }
+  options: { force?: boolean; markdown?: string }
 ) {
   const passport = await documentDb.getDocumentById(passportId);
   if (!passport || passport.docType !== "passport")
     throw new Error("Паспорт не найден");
   const filename = `passport-${passportId}.md`;
-  const conversionHash = passportKnowledgeHash(passport.contentHash);
+  const sourceHash = passportSourceHash(passport);
+  const conversionHash = passportKnowledgeHash(sourceHash);
   const derived = (await documentDb.getAllDocuments()).find(
     d => d.docType === "installation" && d.filename === filename
   );
+  const sameSource = derived ? matchesPassportSource(derived, sourceHash) : false;
   if (
-    !options.force &&
+    !options.force && options.markdown === undefined &&
     derived &&
-    hasSamePassportSource(derived, passport.contentHash) &&
+    sameSource &&
     fs.existsSync(installationPath(derived.id, filename))
   ) {
     if (derived.status === "failed")
@@ -104,7 +121,7 @@ async function buildPassportKnowledge(
           ? saveInstallationReview(
               derived.id,
               markdown,
-              passport.contentHash,
+              sourceHash,
               converter,
               "legacy"
             )
@@ -113,7 +130,7 @@ async function buildPassportKnowledge(
         ...metadata,
         customFields: {
           ...metadata.customFields,
-          installationSourceHash: passport.contentHash,
+          installationSourceHash: sourceHash,
           installationReview: review,
         },
       });
@@ -140,24 +157,33 @@ async function buildPassportKnowledge(
       derived.id,
       fs.readFileSync(installationPath(derived.id, filename), "utf8"),
       derived.documentMetadata?.customFields?.installationSourceHash ??
-        (hasSamePassportSource(derived, passport.contentHash)
-          ? passport.contentHash
-          : null),
+        (sameSource ? sourceHash : null),
       derived.documentMetadata?.customFields?.installationConverterVersion ??
         "legacy",
       "legacy"
     );
   }
-  if (derived)
+  if (derived && !sameSource) {
     await documentDb.updateDocumentStatus(
       derived.id,
       "failed",
-      "Ожидается повторная обработка PDF обновлённым конвертером."
+      "Ожидается повторная обработка изменившегося паспорта."
     );
-  const markdown = await pdfToMarkdown(
-    installationPath(passport.id, passport.filename),
-    passport.title || passport.filename
-  );
+  }
+  let markdown = options.markdown;
+  if (markdown === undefined) {
+    try {
+      markdown = await pdfToMarkdown(installationPath(passport.id, passport.filename), passport.title || passport.filename);
+    } catch (error) {
+      if (!options.force || !derived || !sameSource || !fs.existsSync(installationPath(derived.id, filename))) throw error;
+      const metadata = derived.documentMetadata ?? {};
+      await documentDb.updateDocumentMetadata(derived.id, {
+        ...metadata,
+        customFields: {...metadata.customFields, installationSourceHash: sourceHash},
+      });
+      return {id: derived.id, state: "review", reusedMarkdown: true} as const;
+    }
+  }
   const id =
     derived?.id ??
     (await documentDb.createDocument({
@@ -196,7 +222,7 @@ async function buildPassportKnowledge(
     ...metadata,
     customFields: {
       ...metadata.customFields,
-      installationSourceHash: passport.contentHash,
+      installationSourceHash: sourceHash,
       installationConverterVersion: PDF_MARKDOWN_VERSION,
       installationRequiresReview: true,
       installationReview: undefined,
@@ -216,7 +242,7 @@ const indexing = new Set<number>();
 export async function indexInstallationMarkdown(
   id: number,
   markdown?: string,
-  options: { reviewKind?: ReviewKind } = {}
+  options: { reviewKind?: ReviewKind; onEmbeddingProgress?: (current: number, total: number) => void } = {}
 ) {
   if (indexing.has(id)) throw new Error("Документ уже индексируется");
   indexing.add(id);
@@ -276,10 +302,12 @@ export async function indexInstallationMarkdown(
       getRagConfig().retrieval.stopwords.extra ?? []
     );
     for (const chunk of processed.chunks) {
+      options.onEmbeddingProgress?.(records.length + 1, processed.chunks.length);
       const vector = await generateEmbeddingVector(chunk.content, {
         model: process.env.EMBEDDING_MODEL || "bge-m3",
         maxChars: 4000,
         retries: 2,
+        timeoutMs: 120_000,
       });
       if (!vector.embedding)
         throw new Error(

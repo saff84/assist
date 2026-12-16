@@ -1,6 +1,6 @@
 import fs from "fs";
-import { startPassportRepair, getPassportRepairStatus, startInstallationReviewRecovery } from "./passportRepair";
-import { installationPath, indexInstallationMarkdown } from "./installationKnowledge";
+import { startPassportBatchRepair, startPassportRepair, getPassportRepairStatus, startInstallationReviewRecovery } from "./passportRepair";
+import { matchesPassportSource, installationPath, indexInstallationMarkdown, passportSourceHash, preparePassportKnowledge } from "./installationKnowledge";
 ﻿import { router, publicProcedure, protectedProcedure, knowledgeProcedure } from "./_core/trpc";
 import { z } from "zod";
 import * as documentDb from "./documentDb";
@@ -33,15 +33,32 @@ export const documentRouter = router({
     .mutation(({ input }) => startInstallationReviewRecovery(input.ids)),
   repairPassportKnowledge: knowledgeProcedure.input(z.object({ id: z.number().int().positive() }))
     .mutation(async ({ input }) => startPassportRepair(input.id)),
+  repairPassportBatch: knowledgeProcedure.input(z.object({ids:z.array(z.number().int().positive()).min(1).max(500)}))
+    .mutation(({input}) => startPassportBatchRepair(input.ids)),
   getPassportRepairStatus: knowledgeProcedure.input(z.object({ jobId: z.string().max(80) }))
     .query(({ input }) => getPassportRepairStatus(input.jobId)),
-  getInstallationDraft: knowledgeProcedure.input(z.object({ id: z.number() })).query(async ({ input }) => {
-    const doc = await documentDb.getDocumentById(input.id);
+  getInstallationDraft: knowledgeProcedure.input(z.object({ id: z.number(), passport: z.boolean().optional() })).query(async ({ input }) => {
+    let doc = await documentDb.getDocumentById(input.id);
+    if (input.passport && doc?.docType === "passport" && doc.fileType === "pdf") {
+      const source = doc;
+      const derived = (await documentDb.getAllDocuments()).find(candidate =>
+        candidate.docType === "installation" && candidate.fileType === "md" && candidate.filename === `passport-${source.id}.md`);
+      if (!derived || !matchesPassportSource(derived, passportSourceHash(source))) return {markdown:""};
+      doc = derived;
+    }
     if (!doc || doc.docType !== "installation" || doc.fileType !== "md") throw new TRPCError({ code: "NOT_FOUND", message: "Markdown не найден" });
     return { markdown: fs.readFileSync(installationPath(doc.id, doc.filename), "utf8") };
   }),
-  indexInstallationDraft: knowledgeProcedure.input(z.object({ id: z.number(), markdown: z.string().min(80).max(5_000_000) }))
-    .mutation(async ({ input }) => indexInstallationMarkdown(input.id, input.markdown)),
+  indexInstallationDraft: knowledgeProcedure.input(z.object({ id: z.number(), markdown: z.string().max(5_000_000), passport: z.boolean().optional() })
+    .refine(input => input.passport ? Boolean(input.markdown.trim()) : input.markdown.length >= 80, "Добавьте текст документа"))
+    .mutation(async ({input}) => {
+      if (!input.passport) return indexInstallationMarkdown(input.id, input.markdown);
+      const passport = await documentDb.getDocumentById(input.id);
+      if (passport?.docType !== "passport" || passport.fileType !== "pdf" || passport.status !== "indexed")
+        throw new TRPCError({code:"NOT_FOUND", message:"Паспорт PDF не найден"});
+      const {id} = await preparePassportKnowledge(input.id, {markdown:input.markdown.trim()});
+      return indexInstallationMarkdown(id, undefined, {reviewKind:"manual"});
+    }),
 
   /**
    * Get all documents

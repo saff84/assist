@@ -3,9 +3,11 @@ import { RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { trpc } from "@/lib/trpc";
 import { Button } from "@/components/ui/button";
+import { Link } from "wouter";
 
 export function PassportRepairButton({ id }: { id: number }) {
   const [jobId, setJobId] = useState<string | null>(null);
+  const [resultMessage, setResultMessage] = useState<{text: string; documentId?: number; failed?: boolean} | null>(null);
   const utils = trpc.useUtils();
   const status = trpc.document.getPassportRepairStatus.useQuery(
     { jobId: jobId ?? "" },
@@ -15,19 +17,27 @@ export function PassportRepairButton({ id }: { id: number }) {
     }
   );
   const repair = trpc.document.repairPassportKnowledge.useMutation({
+    onMutate: () => setResultMessage(null),
     onSuccess: result => {
       setJobId(result.jobId);
       toast.info("Запущено обновление MD и чанков из исходного PDF");
       void utils.document.listDocuments.invalidate();
     },
-    onError: error => toast.error(error.message),
+    onError: error => {
+      toast.error(error.message);
+      setResultMessage({text:error.message, failed:true});
+    },
   });
   useEffect(() => {
     const result = status.data;
     if (!jobId || !result || result.state === "running") return;
-    if (result.state === "done")
-      toast.success(`MD и чанки обновлены. Фрагментов: ${result.chunks}`);
-    else toast.error(result.message);
+    if (result.state === "done") {
+      toast.success(`${result.message}. Фрагментов: ${result.chunks}`);
+      setResultMessage({text:`Фрагментов в Markdown: ${result.chunks}`, documentId:result.documentId});
+    } else {
+      toast.error(result.message);
+      setResultMessage({text:result.message, documentId:result.documentId, failed:true});
+    }
     setJobId(null);
     void utils.document.listDocuments.invalidate();
     void utils.document.getKnowledgeSyncSourceDocuments.invalidate();
@@ -37,7 +47,7 @@ export function PassportRepairButton({ id }: { id: number }) {
       });
   }, [jobId, status.data, utils]);
   const busy = repair.isPending || Boolean(jobId);
-  return (
+  return <div className="space-y-1">
     <Button
       size="sm"
       variant="outline"
@@ -52,5 +62,12 @@ export function PassportRepairButton({ id }: { id: number }) {
           : "Обновление…"
         : "Обновить MD и чанки"}
     </Button>
-  );
+    <div aria-live="polite">
+      {jobId && status.isError && <p className="text-xs text-muted-foreground">Не удалось получить статус. Повторяем проверку.</p>}
+      {resultMessage && <p className={`text-xs ${resultMessage.failed ? "text-destructive" : "text-muted-foreground"}`}>
+        {resultMessage.text}
+        {resultMessage.documentId && <>{". "}<Link className="underline" href={`/documents/${resultMessage.documentId}`}>Открыть Markdown</Link></>}
+      </p>}
+    </div>
+  </div>;
 }

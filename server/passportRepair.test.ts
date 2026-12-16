@@ -22,7 +22,7 @@ import {
   indexInstallationMarkdown,
 } from "./installationKnowledge";
 import { pdfToMarkdown } from "./pdfMarkdown";
-import { startPassportRepair, getPassportRepairStatus } from "./passportRepair";
+import { startPassportBatchRepair, startPassportRepair, getPassportRepairStatus } from "./passportRepair";
 
 const passport = {
   id: 10,
@@ -58,6 +58,27 @@ const done = async (jobId: string) => {
 };
 
 describe("selected passport repair", () => {
+  it("reports the current passport, runs jobs in order and continues after an error", async () => {
+    vi.mocked(docs.getDocumentById).mockImplementation(async id => ({
+      ...passport, id, title:`Паспорт ${id}`,
+    }) as any);
+    let finishFirst!: (result: {chunks: number}) => void;
+    vi.mocked(indexInstallationMarkdown)
+      .mockImplementationOnce(() => new Promise(resolve => {finishFirst = resolve;}))
+      .mockRejectedValueOnce(new Error("Ollama unavailable"));
+    const task = await startPassportBatchRepair([10, 11, 12, 12]);
+    await vi.waitFor(() => expect(indexInstallationMarkdown).toHaveBeenCalledTimes(1));
+    expect(getPassportRepairStatus(task.jobId)).toMatchObject({
+      state:"running", total:3, processed:0, current:{id:10,title:"Паспорт 10"},
+    });
+    await expect(startPassportRepair(12)).rejects.toThrow("уже обновляется");
+    finishFirst({chunks:12});
+    expect(await done(task.jobId)).toMatchObject({
+      state:"done", total:3, processed:3, succeeded:2,
+      errors:[{id:11,title:"Паспорт 11",message:"Ollama unavailable"}],
+    });
+    expect(vi.mocked(preparePassportKnowledge).mock.calls.map(([id]) => id)).toEqual([10,11,12]);
+  });
   it("forces conversion and indexes the existing knowledge document from the PDF", async () => {
     const task = await startPassportRepair(10);
     expect(await done(task.jobId)).toMatchObject({
@@ -66,7 +87,9 @@ describe("selected passport repair", () => {
       chunks: 12,
     });
     expect(preparePassportKnowledge).toHaveBeenCalledWith(10, { force: true });
-    expect(indexInstallationMarkdown).toHaveBeenCalledWith(20);
+    expect(indexInstallationMarkdown).toHaveBeenCalledWith(20, undefined, {
+      onEmbeddingProgress: expect.any(Function),
+    });
     expect(docs.updateDocumentStatus).not.toHaveBeenCalledWith(
       10,
       expect.anything(),
@@ -139,6 +162,8 @@ describe("selected passport repair", () => {
     });
     expect(pdfToMarkdown).toHaveBeenCalledWith("40_download_pipe.pdf", "Pipe");
     expect(docs.deleteDocumentChunks).toHaveBeenCalledWith(40);
-    expect(indexInstallationMarkdown).toHaveBeenCalledWith(40);
+    expect(indexInstallationMarkdown).toHaveBeenCalledWith(40, undefined, {
+      onEmbeddingProgress: expect.any(Function),
+    });
   });
 });

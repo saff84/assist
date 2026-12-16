@@ -1,9 +1,9 @@
 import { modelCodes } from "../../shared/productScope";
 import { extractDocumentSkus, lookupDocumentsForSku } from "../skuDocumentLookup";
-import { findBestDocumentsByTitle, findDocumentsByExactSku, type BasicDocumentHit } from "./documentDiscovery";
+import { documentProductKind, findBestDocumentsByTitle, findDocumentsByExactSku, productKind, type BasicDocumentHit } from "./documentDiscovery";
 import { tokenize } from "./textProcessing";
 
-const genericTerm = /^(?:санекст|sanext|паспорт|техпаспорт|инструкц|руководств|пособи|монтаж|уклад|установ|гарант|срок|температур|минимальн|максимальн|услов|разреш|допуст|мож|как|како|каку|скольк|труб|насос|клапан|коллектор|радиатор|фитинг|товар|оборудован|издели|модел|сери|линейк|артикул|предыдущ|контекст|вопрос|уточн)/i;
+const genericTerm = /^(?:санекст|sanext|паспорт|техпаспорт|инструкц|руководств|пособи|монтаж|уклад|установ|гарант|срок|температур|минимальн|максимальн|услов|разреш|допуст|мож|как|скольк|товар|оборудован|издели|модел|сер$|сери|линейк|артикул|предыдущ|контекст|вопрос|уточн|скача|скачив|пришл|отправ|прикреп|выда|покаж|получ|ссылк|файл|пдф$|pdf$|пожалуйст|нуж|подскажи)/i;
 
 export async function resolveProductDocument(
   query: string,
@@ -26,16 +26,22 @@ export async function resolveProductDocument(
       candidates = await findDocumentsByExactSku(skus[0], type);
     }
   } else {
-    const identityTerms = tokenize(query, stopwords).filter(term => term.length >= 3 && !genericTerm.test(term));
+    const kind = productKind(query);
+    const identityTerms = tokenize(query, stopwords)
+      .filter(term => term.length >= 3 && !genericTerm.test(term) && !productKind(term));
     if (!models.length && !identityTerms.length) return {message: clarification};
-    const hits = await findBestDocumentsByTitle(models[0] ?? query, type, stopwords, 500);
+    const titleQuery = models[0] ?? [kind, ...identityTerms].filter(Boolean).join(" ");
+    const hits = await findBestDocumentsByTitle(titleQuery, type, stopwords, 500);
     candidates = hits.flatMap(document => {
       const title = `${document.title ?? ""} ${document.filename}`;
       if (models.length) return modelCodes(title).includes(models[0]) ? [document] : [];
+      const documentKind = documentProductKind(document.title ?? "", type) ?? documentProductKind(document.filename, type);
+      if (kind && kind !== documentKind) return [];
       const titleTerms = new Set(tokenize(title, stopwords));
       return identityTerms.every(term => titleTerms.has(term)) ? [document] : [];
     });
   }
+  if (type === "passport") candidates = candidates.filter(doc => doc.fileType === "pdf");
   if (candidates.length === 1) return {document: candidates[0]};
   if (candidates.length > 1) {
     const names = candidates.slice(0, 5).map(doc => `- ${doc.title ?? doc.filename}`).join("\n");

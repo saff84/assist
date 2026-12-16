@@ -45,6 +45,9 @@ export async function runIntentPipeline(
       const previousDocumentRule = !rule && !options?.forceDocumentType && looksLikeProductReply && previous?.outcome==="clarification"
         ? resolveQueryRoute(previous.searchQuery??previous.query,config) : null;
       const continueDocumentRule = !!previousDocumentRule && (
+        (previous?.method==="rule" && previous.targets[0]==="passport" &&
+          !previousDocumentRule.linkReply && !previousDocumentRule.priceReply &&
+          (previousDocumentRule.search?.action==="file" || (!previousDocumentRule.search && previousDocumentRule.target==="passport"))) ||
         (previous?.method==="rule" && previousDocumentRule.search?.action==="answer" &&
           (previousDocumentRule.search.bindProduct || previousDocumentRule.search.onMissing==="clarify")) ||
         (previousDocumentRule.target === previous?.targets[0] && isProductDocumentRoute(previousDocumentRule.target))

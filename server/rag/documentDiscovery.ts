@@ -86,8 +86,24 @@ function documentWords(text: string): string[] {
   return text.toLowerCase().replace(/ё/g, "е").match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+export function productKind(text: string): string | undefined {
+  for (const word of documentWords(text)) {
+    const kind = productWord.exec(word)?.[1];
+    if (kind) return kind;
+  }
+}
+
+export function documentProductKind(title: string, type: "passport" | "instruction"): string | undefined {
+  const words = documentWords(title);
+  if (type === "passport" && words.some(word => passportWord.test(word))) {
+    return namedProduct(words);
+  }
+  return productKind(title);
+}
+
 function namedProduct(words: string[]): string | undefined {
   const passportAt = words.findIndex(word => passportWord.test(word));
+  if (passportAt === -1) return undefined;
   const start = passportAt + (words[passportAt + 1] === "на" ? 2 : 1);
   for (const word of words.slice(start)) {
     if (applicationWords.has(word)) return undefined;
@@ -114,7 +130,9 @@ export async function findBestDocumentsByTitle(
 
   const queryNormalized = query.trim().toLowerCase().replace(/ё/g, "е");
   const queryWords = documentWords(queryNormalized);
-  const product = docType === "passport" ? namedProduct(queryWords) : undefined;
+  const product = docType === "passport"
+    ? queryWords.some(word => passportWord.test(word)) ? namedProduct(queryWords) : productKind(query)
+    : undefined;
   const underfloorHeating = product && namesUnderfloorHeating(queryWords);
   const productPattern = `%${product}%`;
   const queryTokens = tokenize(queryNormalized, stopwords);

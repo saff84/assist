@@ -26,6 +26,7 @@ export async function generateEmbeddingVector(
     ollamaUrl?: string;
     maxChars?: number;
     retries?: number;
+    timeoutMs?: number;
   }
 ): Promise<EmbeddingResult> {
   const model =
@@ -47,6 +48,7 @@ export async function generateEmbeddingVector(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: options?.timeoutMs ? AbortSignal.timeout(options.timeoutMs) : undefined,
     });
     return response;
   };

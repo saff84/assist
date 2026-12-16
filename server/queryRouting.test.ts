@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 import { defaultQueryRouting, matchRouteTerm, queryRoutingSchema, resolveQueryRoute, routeDocumentTypes } from "../shared/queryRouting";
 
 describe("query routing",()=>{
+  it("uses the passport file route even when a text rule matches the same question",()=>{
+    const config=queryRoutingSchema.parse({...defaultQueryRouting,rules:[{
+      id:"warranty", name:"Гарантия", enabled:true, target:"passport_content",
+      terms:["гарант*"], search:{action:"answer",sources:["passport"],bindProduct:true},
+    }]});
+    expect(resolveQueryRoute("Скачать паспорт трубы, чтобы проверить гарантию",config)?.search)
+      .toEqual({action:"file",sources:["passport"]});
+    expect(resolveQueryRoute("Какая гарантия указана в паспорте трубы?",config)?.search?.action).toBe("answer");
+  });
   it.each(["монтаж трубы теплый пол", "условия монтажа труб", "монтажные требования"])("routes installation word forms: %s",query=>{
     expect(resolveQueryRoute(query,defaultQueryRouting)?.target).toBe("installation");
   });

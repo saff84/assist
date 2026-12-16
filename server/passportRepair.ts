@@ -19,6 +19,8 @@ type RepairStatus = {
   total?: number;
   processed?: number;
   restored?: number;
+  succeeded?: number;
+  current?: {id: number; title: string};
   errors?: Array<{ id: number; title: string; message: string }>;
 };
 const jobs = new Map<string, RepairStatus>();
@@ -138,7 +140,7 @@ export async function startInstallationReviewRecovery(ids: number[]) {
 }
 
 /** Explicit repair of selected documents, including replacement of published chunks. */
-export async function startPassportRepair(documentId: number) {
+async function loadRepair(documentId: number) {
   const doc = await documentDb.getDocumentById(documentId);
   if (!doc) throw new Error("Документ не найден");
   const passportId =
@@ -180,25 +182,30 @@ export async function startPassportRepair(documentId: number) {
   const documentKey = passportId
     ? `passport-${passportId}`
     : `installation-${documentId}`;
-  if (active.has(documentKey)) throw new Error("Этот документ уже обновляется");
-  const jobId = `${documentKey}:${randomUUID()}`;
-  active.set(documentKey, jobId);
+  return {doc, passportId, sourcePath, documentKey};
+}
+
+function registerRepairJob(jobId: string, status: RepairStatus) {
   // Keep a bounded history; active jobs are never evicted.
   if (jobs.size >= 100) {
     const old = Array.from(jobs).find(([, job]) => job.state !== "running");
     if (old) jobs.delete(old[0]);
   }
-  jobs.set(jobId, {
-    state: "running",
-    message: "Пересоздание Markdown из исходного PDF",
-  });
-  void (async () => {
+  jobs.set(jobId, status);
+}
+
+async function runRepair(
+  {doc, passportId, sourcePath}: Awaited<ReturnType<typeof loadRepair>>,
+  report: (message: string, documentId?: number) => void
+) {
     let targetId: number | undefined =
       doc.docType === "installation" ? doc.id : undefined;
+    let reusedMarkdown = false;
     try {
       if (passportId) {
-        targetId = (await preparePassportKnowledge(passportId, { force: true }))
-          .id;
+        const prepared = await preparePassportKnowledge(passportId, { force: true });
+        targetId = prepared.id;
+        reusedMarkdown = prepared.reusedMarkdown ?? false;
       } else {
         await documentDb.updateDocumentStatus(doc.id, "processing");
         await documentDb.updateDocumentProgress(
@@ -220,18 +227,18 @@ export async function startPassportRepair(documentId: number) {
         await documentDb.updateDocumentChunksCount(doc.id, 0);
       }
       if (!targetId) throw new Error("Не удалось определить документ Markdown");
-      jobs.set(jobId, {
-        state: "running",
-        message: "Замена чанков и поискового индекса",
-        documentId: targetId,
+      report("Замена чанков и поискового индекса", targetId);
+      const result = await indexInstallationMarkdown(targetId, undefined, {
+        onEmbeddingProgress(current, total) {
+          report(`Индексация фрагмента ${current} из ${total}`, targetId);
+        },
       });
-      const result = await indexInstallationMarkdown(targetId);
-      jobs.set(jobId, {
-        state: "done",
-        message: "Markdown и чанки обновлены",
+      return {
+        state: "done" as const,
+        message: reusedMarkdown ? "Существующий Markdown переиндексирован" : "Markdown и чанки обновлены",
         documentId: targetId,
         chunks: result.chunks,
-      });
+      };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (targetId) {
@@ -241,10 +248,68 @@ export async function startPassportRepair(documentId: number) {
           console.error("[PassportRepair] Failed to save error", dbError);
         }
       }
-      jobs.set(jobId, { state: "failed", message, documentId: targetId });
-      console.error("[PassportRepair]", jobId, message);
+      console.error("[PassportRepair]", doc.id, message);
+      return {state: "failed" as const, message, documentId:targetId};
+    }
+}
+
+export async function startPassportRepair(documentId: number) {
+  const repair = await loadRepair(documentId);
+  const {documentKey} = repair;
+  if (active.has(documentKey)) throw new Error("Этот документ уже обновляется");
+  const jobId = `${documentKey}:${randomUUID()}`;
+  active.set(documentKey, jobId);
+  registerRepairJob(jobId, {state:"running", message:"Пересоздание Markdown из исходного PDF"});
+  void (async () => {
+    try {
+      jobs.set(jobId, await runRepair(repair, (message, documentId) =>
+        jobs.set(jobId, {state:"running", message, documentId})));
     } finally {
       active.delete(documentKey);
+    }
+  })();
+  return { jobId };
+}
+
+export async function startPassportBatchRepair(ids: number[]) {
+  const queue = [...new Set(ids)];
+  const keys = queue.map(id => `passport-${id}`);
+  if (keys.some(key => active.has(key))) throw new Error("Один из выбранных паспортов уже обновляется");
+  const jobId = `passport-batch:${randomUUID()}`;
+  keys.forEach(key => active.set(key, jobId));
+  const total = queue.length;
+  registerRepairJob(jobId, {state:"running", message:"Подготовка очереди", total, processed:0, succeeded:0});
+  void (async () => {
+    let processed = 0;
+    let succeeded = 0;
+    const errors: NonNullable<RepairStatus["errors"]> = [];
+    try {
+      for (const id of queue) {
+        const current = {id, title:`Паспорт №${id}`};
+        const report = (message: string) => jobs.set(jobId, {
+          state:"running", message, current:{...current}, total, processed, succeeded, errors:[...errors],
+        });
+        report("Подготовка паспорта");
+        try {
+          const repair = await loadRepair(id);
+          if (repair.passportId !== id || repair.doc.docType !== "passport" || repair.doc.fileType !== "pdf")
+            throw new Error("Выберите исходный PDF паспорта");
+          current.title = repair.doc.title || repair.doc.filename;
+          report("Подготовка Markdown");
+          const result = await runRepair(repair, report);
+          if (result.state === "failed") throw new Error(result.message);
+          succeeded++;
+        } catch (error) {
+          errors.push({...current, message:error instanceof Error ? error.message : String(error)});
+        }
+        processed++;
+      }
+      jobs.set(jobId, {
+        state:succeeded ? "done" : "failed", message:"Обновление завершено",
+        total, processed, succeeded, errors,
+      });
+    } finally {
+      keys.forEach(key => active.delete(key));
     }
   })();
   return { jobId };

@@ -123,8 +123,15 @@ export function matchRouteTerm(query: string, term: string): boolean {
 }
 export function resolveQueryRoute(query: string, config: QueryRoutingConfig) {
   if (!config.enabled) return null;
+  const words = tokens(query);
+  const passportDownload = words.some(word => /^(?:тех)?паспорт/.test(word)) &&
+    words.some(word => /^(?:скача|скачив|пришл|отправ|прикрепи|выдай)/.test(word));
   for (const rule of config.rules) {
     if (!rule.enabled) continue;
+    if (passportDownload && !rule.linkReply && !rule.priceReply) {
+      const search = getRuleSearch(rule);
+      if (search.action !== "file" || search.sources[0] !== "passport") continue;
+    }
     if (rule.excludedTerms?.some(term => matchRouteTerm(query, term))) continue;
     const matches = rule.terms.filter(term => matchRouteTerm(query, term));
     if (!matches.length || (rule.matchMode === "all" && matches.length !== rule.terms.length)) continue;
@@ -133,6 +140,11 @@ export function resolveQueryRoute(query: string, config: QueryRoutingConfig) {
     return {ruleId:rule.id, ruleName:rule.name, target:rule.target, additionalTargets:rule.additionalTargets ?? [],
       term: [...(rule.matchMode === "all" ? matches : matches.slice(0, 1)), ...additionalMatches].join(", "),
       linkReply: rule.linkReply, priceReply: rule.priceReply, search: rule.search};
+  }
+  if (passportDownload) {
+    const search: RuleSearch = {action:"file", sources:["passport"]};
+    return {ruleId:"passport-download", ruleName:"Скачивание паспорта", target:"passport" as const,
+      additionalTargets:[], term:"запрос на скачивание паспорта", linkReply:undefined, priceReply:undefined, search};
   }
   return null;
 }

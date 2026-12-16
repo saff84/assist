@@ -11,13 +11,13 @@ import { toast } from "sonner";
 import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-export function InstallationDraftButton({ id }: { id: number }) {
+export function InstallationDraftButton({ id, passport = false }: { id: number; passport?: boolean }) {
   const [open, setOpen] = useState(false);
   const [markdown, setMarkdown] = useState<string | null>(null);
   const [view, setView] = useState("preview");
   const utils = trpc.useUtils();
   const draft = trpc.document.getInstallationDraft.useQuery(
-    { id },
+    { id, passport },
     { enabled: open }
   );
   const index = trpc.document.indexInstallationDraft.useMutation({
@@ -25,7 +25,7 @@ export function InstallationDraftButton({ id }: { id: number }) {
       toast.success(`Проиндексировано фрагментов: ${result.chunks}`);
       setOpen(false);
       await Promise.all([
-        utils.document.getInstallationDraft.invalidate({ id }),
+        utils.document.getInstallationDraft.invalidate({ id, passport }),
         utils.document.listDocuments.invalidate(),
         utils.document.getKnowledgeSyncSourceDocuments.invalidate(),
       ]);
@@ -39,11 +39,11 @@ export function InstallationDraftButton({ id }: { id: number }) {
         variant="outline"
         onClick={() => {
           setMarkdown(null);
-          setView("preview");
+          setView(passport ? "edit" : "preview");
           setOpen(true);
         }}
       >
-        Проверить MD
+        {passport ? "Текст паспорта" : "Проверить MD"}
       </Button>
       <Dialog
         open={open}
@@ -53,27 +53,27 @@ export function InstallationDraftButton({ id }: { id: number }) {
       >
         <DialogContent className="w-[calc(100vw-2rem)] max-w-6xl max-h-[95dvh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Проверка Markdown перед индексацией</DialogTitle>
+            <DialogTitle>{passport ? "Текст паспорта для поиска" : "Проверка Markdown перед индексацией"}</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            Это ручная проверка перед публикацией знаний. Сверьте с PDF все
+            {passport ? "Перенесите нужные разделы из оригинала. Укажите номер страницы, срок гарантии, начало его отсчёта и условия, если они приведены в паспорте." : <>Это ручная проверка перед публикацией знаний. Сверьте с PDF все
             страницы, начало и конец разделов, строки и колонки таблиц,
             артикулы, единицы измерения и ограничения. Если текст обрывается или
             таблицы потеряны, не запускайте индексацию — документ требует
             повторной обработки. После проверки нажмите «Сохранить и
-            индексировать».
+            индексировать».</>}
           </p>
           <div className="flex gap-3 text-sm">
-            <a
+            {!passport && <a
               href={`/api/documents/${id}/file?download=1`}
               target="_blank"
               rel="noreferrer"
               className="underline"
             >
               Скачать MD
-            </a>
+            </a>}
             <a
-              href={`/api/documents/${id}/companion?download=1`}
+              href={`/api/documents/${id}/${passport ? "file" : "companion"}?download=1`}
               target="_blank"
               rel="noreferrer"
               className="underline"
@@ -112,9 +112,9 @@ export function InstallationDraftButton({ id }: { id: number }) {
             </TabsContent>
           </Tabs>
           <Button
-            disabled={!draft.data || index.isPending}
+            disabled={!draft.data || index.isPending || !(markdown ?? draft.data.markdown).trim()}
             onClick={() =>
-              index.mutate({ id, markdown: markdown ?? draft.data!.markdown })
+              index.mutate({ id, passport, markdown: markdown ?? draft.data!.markdown })
             }
           >
             {index.isPending ? "Индексация…" : "Сохранить и индексировать"}
