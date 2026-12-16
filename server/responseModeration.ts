@@ -11,7 +11,8 @@ export async function moderateAssistantResponse(reply: RAGResponse, channel: Mod
     const settings = await responseModerationStore.read();
     if (!settings.enabled) return reply;
     fallback = settings.fallback;
-    const visible = [reply.response, ...reply.sources.flatMap(source => [source.filename, source.sectionPath ?? ""]),
+    const visible = [reply.response, ...(reply.clarificationOptions ?? []),
+      ...reply.sources.flatMap(source => [source.filename, source.sectionPath ?? ""]),
       ...(reply.attachments ?? []).flatMap(attachment => [attachment.filename, attachment.title ?? ""])];
     let total = 0;
     for (const text of visible) {
@@ -29,5 +30,5 @@ export async function moderateAssistantResponse(reply: RAGResponse, channel: Mod
   catch { console.warn("[ResponseModeration] Could not write moderation journal"); }
   // Do not leak blocked text through source labels, attachments or debug context.
   return { ...reply, response: fallback, moderated: true, sources: [], attachments: [], chunks: undefined,
-    diagnostics: undefined, suggestedTopics: [] };
+    diagnostics: undefined, suggestedTopics: [], clarificationOptions: [] };
 }

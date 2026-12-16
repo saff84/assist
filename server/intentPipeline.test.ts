@@ -2,6 +2,27 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("./catalogProductScope",()=>({resolveCatalogProductScope:vi.fn().mockResolvedValue({})}));
 import { resolveCatalogProductScope } from "./catalogProductScope";
 const dpvScope={name:"Автоматический балансировочный клапан DPV",model:"DPV",sections:[{documentId:10,sectionPath:"1.1"}]};
+it("offers product buttons for a synonym and resumes the warranty rule on selection", async () => {
+  const products=["Труба SANEXT Стабил","Труба SANEXT Тёплый пол"];
+  const routing={
+    ...defaultQueryRouting,
+    productAliases:[{id:"pipes",name:"Трубы PE-Xa",phrases:["пекс"],products}],
+    rules:[{id:"warranty",name:"Гарантия",enabled:true,terms:["гарант*"],target:"passport_content" as const,productAliasId:"pipes"}],
+  };
+  vi.mocked(readQueryRouting).mockResolvedValueOnce(routing).mockResolvedValueOnce(routing);
+  const execute=vi.fn().mockResolvedValue(result);
+  const clarification=await runIntentPipeline(input("Какая гарантия на пекс?"),undefined,execute);
+  expect(clarification.clarificationOptions).toEqual(products);
+  expect(execute).not.toHaveBeenCalled();
+  const previous=vi.mocked(saveIntentTrace).mock.calls.at(-1)![0];
+  vi.mocked(listIntentTraces).mockResolvedValueOnce([previous]);
+  await runIntentPipeline(input(products[0]),undefined,execute);
+  expect(execute).toHaveBeenCalledWith(
+    expect.objectContaining({query:expect.stringMatching(/Какая гарантия[\s\S]*Труба SANEXT Стабил/)}),
+    expect.objectContaining({forceDocumentType:"passport",productDocumentType:"passport"}),
+  );
+  expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
 it("uses the explicitly selected sources, including standalone installation markdown", async () => {
   vi.mocked(readQueryRouting).mockResolvedValueOnce({...defaultQueryRouting,
     rules:[{id:"configurable",name:"Монтаж",enabled:true,terms:["температур*"],target:"catalog",

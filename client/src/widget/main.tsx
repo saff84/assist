@@ -36,7 +36,7 @@ function findWidgetScript(): HTMLScriptElement | null {
   );
 }
 
-const WIDGET_ASSET_VERSION = "20261203-widget-responsive";
+const WIDGET_ASSET_VERSION = "20261216-clarification-options";
 
 function ensureWidgetStyles(apiBaseUrl: string, script?: HTMLScriptElement | null) {
   const existing = document.getElementById("sanext-chat-widget-styles") as HTMLLinkElement | null;

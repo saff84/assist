@@ -69,6 +69,7 @@ export const routingRuleSchema = z.object({
   priceReply: priceReplySchema.optional(),
   additionalTargets: z.array(routeTargetSchema).max(6).optional(),
   search: searchRuleSchema.optional(),
+  productAliasId: z.string().min(1).max(80).optional(),
 }).refine(rule => !rule.additionalTargets?.length ||
   (["catalog","instruction","installation","warranty_faq"].includes(rule.target) &&
    rule.additionalTargets.every(target=>["catalog","instruction","installation","warranty_faq"].includes(target))),
@@ -77,12 +78,23 @@ export const queryRoutingSchema = z.object({
   enabled: z.boolean(),
   fallback: z.enum(["llm","company"]).default("llm"),
   productAnswersFromCatalogOnly: z.boolean().optional(),
+  productAliases: z.array(z.object({
+    id: z.string().min(1).max(80),
+    name: z.string().trim().min(1).max(120),
+    phrases: ruleTermsSchema.min(1).max(30),
+    products: z.array(z.string().trim().min(2).max(160)).min(1).max(20),
+  })).max(100).optional(),
   competitorBrands: z.array(z.string().trim().min(1).max(80)
     .regex(/[\p{L}\p{N}]/u, "Укажите название бренда буквами или цифрами"))
     .max(200).optional(),
   rules: z.array(routingRuleSchema).max(50),
 }).refine(value => new Set(value.rules.map(rule => rule.id)).size === value.rules.length,
-  {message: "Идентификаторы правил должны быть уникальными"});
+  {message: "Идентификаторы правил должны быть уникальными"})
+  .refine(value => {
+    const aliases = value.productAliases ?? [];
+    const ids = new Set(aliases.map(alias => alias.id));
+    return ids.size === aliases.length && value.rules.every(rule => !rule.productAliasId || ids.has(rule.productAliasId));
+  }, {path:["productAliases"], message:"Проверьте группы синонимов, выбранные в правилах"});
 export type QueryRoutingConfig = z.infer<typeof queryRoutingSchema>;
 export type RouteTarget = z.infer<typeof routeTargetSchema>;
 export type RuleSearch = z.infer<typeof searchRuleSchema>;
@@ -121,21 +133,27 @@ export function matchRouteTerm(query: string, term: string): boolean {
     return word !== undefined && (prefix && offset === parts.length - 1 ? word.startsWith(part) : word === part);
   }));
 }
-export function resolveQueryRoute(query: string, config: QueryRoutingConfig) {
+export function resolveQueryRoute(query: string, config: QueryRoutingConfig, context?: {
+  productAliasIds?: string[];
+  searchQuery?: string;
+}) {
   if (!config.enabled) return null;
   const words = tokens(query);
+  const matchesTerm = (term: string) => matchRouteTerm(query, term) ||
+    Boolean(context?.searchQuery && matchRouteTerm(context.searchQuery, term));
   const passportDownload = words.some(word => /^(?:тех)?паспорт/.test(word)) &&
     words.some(word => /^(?:скача|скачив|пришл|отправ|прикрепи|выдай)/.test(word));
   for (const rule of config.rules) {
     if (!rule.enabled) continue;
+    if (rule.productAliasId && !context?.productAliasIds?.includes(rule.productAliasId)) continue;
     if (passportDownload && !rule.linkReply && !rule.priceReply) {
       const search = getRuleSearch(rule);
       if (search.action !== "file" || search.sources[0] !== "passport") continue;
     }
-    if (rule.excludedTerms?.some(term => matchRouteTerm(query, term))) continue;
-    const matches = rule.terms.filter(term => matchRouteTerm(query, term));
+    if (rule.excludedTerms?.some(matchesTerm)) continue;
+    const matches = rule.terms.filter(matchesTerm);
     if (!matches.length || (rule.matchMode === "all" && matches.length !== rule.terms.length)) continue;
-    const additionalMatches = rule.additionalGroups?.map(group => group.find(term => matchRouteTerm(query, term))) ?? [];
+    const additionalMatches = rule.additionalGroups?.map(group => group.find(matchesTerm)) ?? [];
     if (additionalMatches.some(term => term === undefined)) continue;
     return {ruleId:rule.id, ruleName:rule.name, target:rule.target, additionalTargets:rule.additionalTargets ?? [],
       term: [...(rule.matchMode === "all" ? matches : matches.slice(0, 1)), ...additionalMatches].join(", "),

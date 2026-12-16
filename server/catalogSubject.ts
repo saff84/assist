@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { documents, sections } from "../drizzle/schema";
 import { getDb } from "./db";
 import { hasProductSubject } from "./productQuestion";
@@ -26,4 +26,15 @@ export async function resolveCatalogSubject(query:string):Promise<string|null> {
     .innerJoin(documents,eq(sections.documentId,documents.id))
     .where(and(eq(documents.docType,"catalog"),eq(documents.status,"indexed")));
   return matchCatalogSubject(query,headings.map(item=>item.name));
+}
+
+export async function searchCatalogNames(query: string): Promise<string[]> {
+  const db = await getDb();
+  if (!db) return [];
+  const rows = await db.selectDistinct({name:sections.title}).from(sections)
+    .innerJoin(documents,eq(sections.documentId,documents.id))
+    .where(and(eq(documents.docType,"catalog"),eq(documents.status,"indexed"),
+      sql`LOCATE(${query.toLowerCase().replace(/ё/g,"е")}, REPLACE(LOWER(${sections.title}), 'ё', 'е')) > 0`))
+    .orderBy(sections.title).limit(30);
+  return rows.map(row=>row.name).filter(name=>name.length<=160);
 }

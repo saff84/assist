@@ -191,6 +191,7 @@ export function registerWidgetRoutes(app: Express) {
         attachments,
         sources: sources ?? [],
         suggestedTopics: response.suggestedTopics ?? [],
+        clarificationOptions: response.clarificationOptions ?? [],
         mode: response.mode ?? (parsed.data.forceDocumentType ? "scoped" : "company"),
         responseTime: response.responseTime,
       });

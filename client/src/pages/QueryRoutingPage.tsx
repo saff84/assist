@@ -11,8 +11,9 @@ import { MarkdownRenderer } from "@/components/MarkdownRenderer";
 import { canBindProductSource, defaultCompetitorBrands, defaultQueryRouting, documentSourceLabels, getRuleSearch, queryRoutingSchema, routeLabels, type DocumentSource, type QueryRoutingConfig, type RuleSearch } from "@shared/queryRouting";
 import { productSourcePolicy } from "@shared/productSourcePolicy";
 
-type Draft = Omit<QueryRoutingConfig, "competitorBrands" | "rules"> & {
+type Draft = Omit<QueryRoutingConfig, "competitorBrands" | "rules" | "productAliases"> & {
   competitorBrandsText: string;
+  aliases: Array<{id:string; name:string; phrasesText:string; productsText:string}>;
   rules: Array<Omit<QueryRoutingConfig["rules"][number], "terms" | "additionalGroups" | "excludedTerms"> & {
     termsText: string;
     additionalGroupsText?: string[];
@@ -20,18 +21,22 @@ type Draft = Omit<QueryRoutingConfig, "competitorBrands" | "rules"> & {
   }>;
 };
 const splitTerms = (text: string) => text.split(/[\n,;]+/).map(term => term.trim()).filter(Boolean);
-const toDraft = ({competitorBrands, rules, ...config}:QueryRoutingConfig):Draft => ({
+const toDraft = ({competitorBrands, rules, productAliases, ...config}:QueryRoutingConfig):Draft => ({
   ...config,
   competitorBrandsText: (competitorBrands ?? defaultCompetitorBrands).join("\n"),
+  aliases:(productAliases ?? []).map(({id,name,phrases,products})=>({id,name,phrasesText:phrases.join("\n"),productsText:products.join("\n")})),
   rules: rules.map(({terms, additionalGroups, excludedTerms, ...rule}) => ({
     ...rule, termsText:terms.join("\n"),
     additionalGroupsText:additionalGroups?.map(group => group.join("\n")),
     excludedTermsText:excludedTerms?.join("\n"),
   })),
 });
-const toConfig = ({competitorBrandsText, rules, ...draft}:Draft):QueryRoutingConfig => ({
+const toConfig = ({competitorBrandsText, rules, aliases, ...draft}:Draft):QueryRoutingConfig => ({
   ...draft,
   competitorBrands: competitorBrandsText.split("\n").map(name => name.trim()).filter(Boolean),
+  productAliases:aliases.map(({id,name,phrasesText,productsText})=>({
+    id,name,phrases:splitTerms(phrasesText),products:productsText.split("\n").map(value=>value.trim()).filter(Boolean),
+  })),
   rules: rules.map(({termsText, additionalGroupsText, excludedTermsText, ...rule}) => ({
     ...rule, terms:splitTerms(termsText), additionalGroups:additionalGroupsText?.map(splitTerms),
     excludedTerms:excludedTermsText === undefined ? undefined : splitTerms(excludedTermsText),
@@ -89,6 +94,21 @@ function SearchFields({search, onChange}: {search: RuleSearch; onChange: (search
 
 type PriceReply = NonNullable<Draft["rules"][number]["priceReply"]>;
 
+function CatalogNamePicker({onPick}: {onPick: (name: string) => void}) {
+  const [query, setQuery] = useState("");
+  const search = query.trim();
+  const results = trpc.queryRouting.catalogNames.useQuery({query:search}, {enabled:search.length>=2});
+  return <div className="space-y-2">
+    <Input aria-label="Поиск названия в каталоге" maxLength={100} value={query} onChange={event=>setQuery(event.target.value)} placeholder="Найти название в каталоге"/>
+    {results.isFetching && search.length>=2 && <p className="text-sm text-muted-foreground">Поиск…</p>}
+    {results.isError && <p className="text-sm text-destructive">Не удалось загрузить названия из каталога.</p>}
+    {search.length>=2 && results.data && (results.data.length ? <div className="max-h-40 overflow-auto rounded-md border">
+      {results.data.map(name=><button key={name} type="button" className="block w-full break-words px-3 py-2 text-left text-sm hover:bg-muted"
+        onClick={()=>{onPick(name);setQuery("");}}>{name}</button>)}
+    </div> : <p className="text-sm text-muted-foreground">Названия не найдены.</p>)}
+  </div>;
+}
+
 function PriceReplyFields({ reply, onChange }: { reply: PriceReply; onChange: (reply: PriceReply) => void }) {
   const updateStore = (index: number, patch: Partial<PriceReply["stores"][number]>) =>
     onChange({ ...reply, stores: reply.stores.map((store, i) => i === index ? { ...store, ...patch } : store) });
@@ -144,6 +164,10 @@ export default function QueryRoutingPage() {
         toast.error(fieldIssue.path.includes("additionalGroups") ? "Заполните каждую добавленную группу условий." : fieldIssue.message);
         return null;
       }
+      if(result.error.issues.some(issue=>issue.path.includes("productAliases"))) {
+        toast.error("Укажите название, хотя бы один синоним и название товара из каталога для каждой группы.");
+        return null;
+      }
       toast.error(result.error.issues.some(issue => issue.path[0] === "competitorBrands")
         ? "Введите до 200 вариантов написания. В каждом должно быть от 1 до 80 символов и хотя бы одна буква или цифра."
         : "У каждого правила должны быть название и хотя бы одно слово. Не более 50 правил и 100 слов в правиле.");
@@ -154,6 +178,8 @@ export default function QueryRoutingPage() {
   if(settings.isLoading) return <p>Загрузка правил…</p>;
   if(settings.error) return <div role="alert">{settings.error.message}<Button onClick={()=>settings.refetch()}>Повторить</Button></div>;
   if(!draft) return null;
+  const updateAlias = (id: string, patch: Partial<Draft["aliases"][number]>) =>
+    edit({...draft,aliases:draft.aliases.map(alias=>alias.id===id?{...alias,...patch}:alias)});
   const updateRule = (id: string, patch: Partial<Draft["rules"][number]>) =>
     edit({ ...draft, rules: draft.rules.map(rule => rule.id === id ? { ...rule, ...patch } : rule) });
   const move = (index:number,offset:number) => {
@@ -196,6 +222,32 @@ export default function QueryRoutingPage() {
           <p id="competitor-brands-help" className="text-sm text-muted-foreground">Укажите каждый вариант с новой строки, например REHAU и Рехау. Если вопрос касается подбора аналога у указанного бренда, чат предложит помощь с каталогом SANEXT. При пустом списке правило продолжит распознавать фразы вроде «других производителей».</p>
         </CardContent>
       </Card>
+      <Card><CardHeader><CardTitle>Синонимы товаров</CardTitle></CardHeader>
+        <CardContent className="space-y-4">
+          <p className="text-sm text-muted-foreground">Добавьте разговорные названия и укажите, какие товары или линейки из каталога могут так называться. Если подходит несколько товаров, чат предложит выбрать.</p>
+          {draft.aliases.map(alias=><fieldset key={alias.id} className="space-y-3 rounded-md border p-3">
+            <label className="block space-y-2"><span>Название группы</span>
+              <Input value={alias.name} placeholder="Трубы SANEXT PE-Xa" onChange={event=>updateAlias(alias.id,{name:event.target.value})}/></label>
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="block space-y-2"><span>Синонимы, по одному на строку</span>
+                <Textarea rows={3} value={alias.phrasesText} placeholder={"пекс\nPE-Xa\nсшитый полиэтилен"} onChange={event=>updateAlias(alias.id,{phrasesText:event.target.value})}/></label>
+              <div className="space-y-2">
+                <label className="block space-y-2"><span>Названия из каталога, по одному на строку</span>
+                  <Textarea rows={3} value={alias.productsText} onChange={event=>updateAlias(alias.id,{productsText:event.target.value})}/></label>
+                <CatalogNamePicker onPick={name=>updateAlias(alias.id,{productsText:[...new Set([...alias.productsText.split("\n").map(line=>line.trim()).filter(Boolean),name])].join("\n")})}/>
+              </div>
+            </div>
+            <Button size="sm" variant="outline" onClick={()=>edit({...draft,
+              aliases:draft.aliases.filter(item=>item.id!==alias.id),
+              rules:draft.rules.map(rule=>rule.productAliasId===alias.id?{...rule,enabled:false,productAliasId:undefined}:rule),
+            })}>Удалить группу</Button>
+            {draft.rules.some(rule=>rule.productAliasId===alias.id) && <p className="text-sm text-muted-foreground">При удалении группы связанные с ней правила будут выключены.</p>}
+          </fieldset>)}
+          <Button size="sm" variant="outline" disabled={draft.aliases.length>=100} onClick={()=>edit({...draft,
+            aliases:[...draft.aliases,{id:crypto.randomUUID(),name:"",phrasesText:"",productsText:""}],
+          })}>Добавить синонимы</Button>
+        </CardContent>
+      </Card>
       {draft.rules.map((rule,index)=>{
         const search=getRuleSearch(rule);
         const groups=rule.additionalGroupsText ?? [];
@@ -236,6 +288,14 @@ export default function QueryRoutingPage() {
             <option value="all">Совпали все условия</option>
           </select>
         </label>
+        {draft.aliases.length>0 && <label className="block space-y-2">
+          <span>Ограничить правило группой синонимов</span>
+          <select className="flex w-full rounded-md border bg-background p-2 text-sm" value={rule.productAliasId ?? ""}
+            onChange={event=>updateRule(rule.id,{productAliasId:event.target.value || undefined})}>
+            <option value="">Любой товар</option>
+            {draft.aliases.map(alias=><option key={alias.id} value={alias.id}>{alias.name || "Новая группа"}</option>)}
+          </select>
+        </label>}
         <label className="block space-y-2"><span>Слова, словоформы и фразы</span><Textarea rows={4} value={rule.termsText} placeholder={"монтаж*\nустановк*\nподключени*"} onChange={e=>updateRule(rule.id, {termsText:e.target.value})}/></label>
         {groups.map((group, groupIndex) => <div key={groupIndex} className="space-y-2">
           <label className="block space-y-2">
@@ -254,7 +314,7 @@ export default function QueryRoutingPage() {
       </CardContent></Card>;
       })}
       <div className="flex flex-wrap gap-3"><Button variant="outline" disabled={draft.rules.length>=50} onClick={()=>edit({...draft,rules:[...draft.rules,{id:crypto.randomUUID(),name:"Новое правило",target:"installation",enabled:true,termsText:"",search:{action:"answer",sources:["installation","instruction"],bindProduct:false}}]})}>Добавить правило</Button>
-        <Button variant="outline" onClick={()=>edit({...toDraft(defaultQueryRouting),competitorBrandsText:draft.competitorBrandsText})}>Вернуть стандартные правила</Button></div>
+        <Button variant="outline" onClick={()=>edit({...toDraft(defaultQueryRouting),competitorBrandsText:draft.competitorBrandsText,aliases:draft.aliases})}>Вернуть стандартные правила</Button></div>
     </fieldset>
     <Card><CardHeader><CardTitle>Проверить переключение</CardTitle></CardHeader><CardContent className="space-y-3">
       <p className="text-sm text-muted-foreground">Проверка использует текущие поля формы, включая несохранённые изменения. Она не вызывает ИИ и не проверяет наличие документов.</p>

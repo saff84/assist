@@ -55,6 +55,7 @@ export type WidgetChatResponse = {
   attachments: WidgetAttachment[];
   sources?: WidgetSource[];
   suggestedTopics?: WidgetSuggestedTopic[];
+  clarificationOptions?: string[];
   mode?: "company" | "scoped";
   responseTime: number;
 };

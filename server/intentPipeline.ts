@@ -12,6 +12,7 @@ import { resolveCatalogProductScope } from "./catalogProductScope";
 import { modelCodes } from "../shared/productScope";
 import { productSourcePolicy, isSourceComparison } from "../shared/productSourcePolicy";
 import { asksForCompetitorAlternative, competitorAlternativeReply } from "./competitorAlternatives";
+import { resolveProductAlias } from "../shared/productAliases";
 export async function runIntentPipeline(
   ragQuery:RAGQuery, options:RAGOptions|undefined, executeRAGQuery:(query:RAGQuery,options?:RAGOptions)=>Promise<RAGResponse>,
   finalizeResponse?: (response: RAGResponse) => Promise<RAGResponse>
@@ -27,7 +28,13 @@ export async function runIntentPipeline(
         recordIntentStage("response","success","Выдан ответ о возможностях подбора SANEXT");
         return {response:competitorAlternativeReply,sources:[],responseTime:Date.now()-start,tokensUsed:0};
       }
-      const rule=await trackIntentStage("rules","Проверка правил администратора",async()=>resolveQueryRoute(ragQuery.query,config));
+      const history=trace.sessionHash?(await listIntentTraces()).filter(item=>item.sessionHash===trace.sessionHash).slice(0,3):[];
+      const previous=history[0];
+      const aliasMatch = config.enabled && config.productAliases?.length
+        ? resolveProductAlias(ragQuery.query, config.productAliases,
+            previous?.outcome==="clarification" ? previous.productAlias?.pending : undefined)
+        : undefined;
+      const rule=await trackIntentStage("rules","Проверка правил администратора",async()=>resolveQueryRoute(aliasMatch?.question ?? ragQuery.query,config,aliasMatch));
       const ruleReply = formatRuleReply(rule);
       if (rule && ruleReply !== undefined) {
         trace.method = "rule";
@@ -38,8 +45,22 @@ export async function runIntentPipeline(
         return { response: ruleReply, sources: [], responseTime: Date.now() - start, tokensUsed: 0 };
       }
       if(!rule)trace.stages[trace.stages.length-1].detail=config.enabled?"Ни одно правило не совпало":"Автоматическая маршрутизация выключена";
-      const history=trace.sessionHash?(await listIntentTraces()).filter(item=>item.sessionHash===trace.sessionHash).slice(0,3):[];
-      const previous=history[0];
+      if (aliasMatch?.matchedSynonyms?.length) {
+        trace.productAlias = {matchedSynonyms:aliasMatch.matchedSynonyms, pending:aliasMatch.clarification};
+        recordIntentStage("rules","success",`Синонимы товара «${aliasMatch.matchedSynonyms.join(", ")}»${aliasMatch.product ? ` → ${aliasMatch.product}` : ""}`);
+      }
+      if (aliasMatch?.clarification && aliasMatch.prompt) {
+        trace.method=rule?"rule":"product";
+        trace.outcome="clarification";
+        trace.searchQuery=aliasMatch.question;
+        const choices=aliasMatch.clarification.choices;
+        const response=ragQuery.source==="website" ? aliasMatch.prompt
+          : `${aliasMatch.prompt}\n\n${choices.map(choice=>`- ${choice}`).join("\n")}`;
+        trace.clarificationQuestion=response;
+        recordIntentStage("clarification","clarification",aliasMatch.prompt);
+        return {response, needsClarification:true, clarificationOptions:choices, sources:[], responseTime:Date.now()-start,tokensUsed:0};
+      }
+      if (aliasMatch?.searchQuery) ragQuery={...ragQuery, query:aliasMatch.searchQuery};
       const looksLikeProductReply = ragQuery.query.trim().split(/\s+/).length<=12 &&
         !/\?|^(?:как|что|где|когда|почему|сколько|зачем|можно)\s/i.test(ragQuery.query.trim());
       const previousDocumentRule = !rule && !options?.forceDocumentType && looksLikeProductReply && previous?.outcome==="clarification"
@@ -85,6 +106,8 @@ export async function runIntentPipeline(
       }
       const taskFollowup=productAnswerFollowup??(previous?.outcome==="clarification"&&isTaskSelection(ragQuery.query)
         ? `${previous.searchQuery??previous.query}\nВопрос пользователя: ${ragQuery.query}`:null);
+      const selectedTaskForProduct = Boolean(taskFollowup && previous &&
+        (isProductOnlyQuery(previous.query) || previous.product));
       const pureModel=modelCodes(ragQuery.query).length===1&&ragQuery.query.trim().replace(/[«»"'\s‐‑–—-]/g,"").toUpperCase().replace(/Н/g,"H")===modelCodes(ragQuery.query)[0].replace(/-/g,"");
       if(!configuredSearch&&!continueDocumentRule&&!productAnswerFollowup&&!options?.forceDocumentType && (isProductOnlyQuery(ragQuery.query)||pureModel) && (!rule||["catalog","installation","instruction"].includes(rule.target))) {
         if(pureModel) {
@@ -96,7 +119,8 @@ export async function runIntentPipeline(
         trace.outcome="clarification";trace.searchQuery=ragQuery.query;trace.clarificationQuestion=response;
         recordIntentStage("clarification","clarification","Название товара определено; уточняем цель вопроса");
         recordIntentStage("response","success","Пользователю задан один вопрос о задаче");
-        return {response,sources:[],responseTime:Date.now()-start,tokensUsed:0};
+        return {response,sources:[],responseTime:Date.now()-start,tokensUsed:0,
+          clarificationOptions:["Характеристики","Подбор","Монтаж"]};
       }
       let query=ragQuery;
       const compareSources=isSourceComparison(ragQuery.query);
@@ -127,6 +151,10 @@ export async function runIntentPipeline(
         if(inheritedProduct)trace.targets=productTaskTargets(ragQuery.query);
       } else if(taskFollowup && previous && isProductOnlyQuery(previous.query)) {
         trace.method="product";trace.targets=productTaskTargets(ragQuery.query);
+      } else if(aliasMatch?.product && /гарант/i.test(aliasMatch.question)) {
+        trace.method="product";trace.targets=["passport_content"];
+      } else if(aliasMatch?.product && /характерист|описани|подбор|монтаж|установ|подключ/i.test(aliasMatch.question)) {
+        trace.method="product";trace.targets=productTaskTargets(aliasMatch.question);
       } else if(config.enabled && config.fallback==="llm") {
         trace.method="llm";
         let decision;
@@ -147,10 +175,12 @@ export async function runIntentPipeline(
           recordIntentStage("response","success","Пользователю отправлено уточнение");
           return {response:decision.clarification||"Уточните, какая информация об изделии нужна и его название или артикул.",sources:[],responseTime:Date.now()-start,tokensUsed:0};
         }
-        query={...ragQuery,query:decision.searchQuery};
+        query={...ragQuery,query:aliasMatch?.product ? ragQuery.query : decision.searchQuery};
       } else {trace.targets=[options?.forceDocumentType??"company"];}
       if(configuredSearch)trace.targets=[...configuredSearch.sources];
-      if(taskFollowup && !configuredSearch && !trace.targets.some(isProductDocumentRoute))query={...query,query:taskFollowup};
+      if(taskFollowup && (selectedTaskForProduct || (!configuredSearch && !trace.targets.some(isProductDocumentRoute)))) {
+        query={...query,query:taskFollowup};
+      }
       trace.searchQuery=query.query;
       const policy=configuredSearch?null:productSourcePolicy(query.query,trace.targets as any,config);
       if(policy) {
@@ -201,6 +231,7 @@ export async function runIntentPipeline(
       if (finalResponse.moderated) {
         trace.outcome = "answer";
         delete trace.clarificationQuestion;
+        if (trace.productAlias) delete trace.productAlias.pending;
         trace.sourceCount = finalResponse.sources.length + (finalResponse.attachments?.length ?? 0);
         trace.sources = finalResponse.sources.map(({ documentId, filename, sectionPath }) => ({ documentId, filename, sectionPath }));
         recordIntentStage("response", "success", "Выдан ответ после модерации");

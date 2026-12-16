@@ -79,6 +79,7 @@ export interface RAGQuery {
 export interface RAGResponse {
   moderated?: boolean;
   needsClarification?: boolean;
+  clarificationOptions?: import("../shared/intentProcessing").ClarificationOptions;
   response: string;
   sources: Array<{
     documentId: number;

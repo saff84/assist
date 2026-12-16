@@ -15,4 +15,9 @@ export const intentDecisionSchema=z.object({
 });
 export type IntentDecision=z.infer<typeof intentDecisionSchema>;
 export type IntentTraceAnswer = { text: string; truncated: boolean };
-export type IntentTrace={id:string; createdAt:string; query:string; searchQuery?:string; clarificationQuestion?:string; product?:import("./productScope").ProductScope; sourcePolicy?:string; sources?:Array<{documentId:number;filename:string;sectionPath?:string}>; source:string; sessionHash?:string; targets:string[]; method:"rule"|"llm"|"manual"|"product"|"none"; stages:IntentStage[]; durationMs:number; outcome:"answer"|"clarification"|"error"; sourceCount:number; classification?:IntentDecision};
+export type ClarificationOptions = string[];
+export type ProductAliasTrace = {
+  matchedSynonyms?: string[];
+  pending?: import("./productAliases").AliasClarification;
+};
+export type IntentTrace={id:string; createdAt:string; query:string; searchQuery?:string; clarificationQuestion?:string; productAlias?:ProductAliasTrace; product?:import("./productScope").ProductScope; sourcePolicy?:string; sources?:Array<{documentId:number;filename:string;sectionPath?:string}>; source:string; sessionHash?:string; targets:string[]; method:"rule"|"llm"|"manual"|"product"|"none"; stages:IntentStage[]; durationMs:number; outcome:"answer"|"clarification"|"error"; sourceCount:number; classification?:IntentDecision};

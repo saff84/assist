@@ -14,6 +14,7 @@ interface Message {
   attachments?: WidgetAttachment[];
   sources?: WidgetSource[];
   suggestedTopics?: ChatTopic[];
+  clarificationOptions?: string[];
 }
 
 type ChatTopic = "products" | "instructions" | "installation" | "certificates" | "passports" | "warranty";
@@ -146,7 +147,8 @@ export function WebChatWidget({
     content: string,
     attachments: WidgetAttachment[] = [],
     sources: WidgetSource[] = [],
-    suggestedTopics: ChatTopic[] = []
+    suggestedTopics: ChatTopic[] = [],
+    clarificationOptions: string[] = []
   ) => {
     setProcessingStage("type");
     setTimeout(() => setProcessingStage("idle"), 400);
@@ -159,15 +161,16 @@ export function WebChatWidget({
         attachments,
         sources,
         suggestedTopics,
+        clarificationOptions,
       },
     ]);
   };
 
-  const handleSendMessage = async () => {
-    if (!input.trim() || processingStage !== "idle" || sendingLock.current || pendingQuestion !== null) return;
+  const handleSendMessage = async (value = input) => {
+    if (!value.trim() || processingStage !== "idle" || sendingLock.current || pendingQuestion !== null) return;
     sendingLock.current = true;
     inputRef.current?.focus({ preventScroll: true });
-    const query = input;
+    const query = value.trim();
     const userMessage: Message = {
       id: `msg-${Date.now()}`,
       type: "user",
@@ -223,7 +226,8 @@ export function WebChatWidget({
         response.response,
         response.attachments ?? [],
         response.sources ?? [],
-        response.suggestedTopics ?? []
+        response.suggestedTopics ?? [],
+        response.clarificationOptions ?? []
       );
       setPendingQuestion(null);
     } catch (error) {
@@ -361,7 +365,7 @@ export function WebChatWidget({
               <ChatGreeting apiBaseUrl={resolvedApiBaseUrl}/>
             </div>
           ) : (
-            messages.map((msg) => (
+            messages.map((msg, index) => (
               <div
                 key={msg.id}
                 className={`flex ${msg.type === "user" ? "justify-end" : "justify-start"}`}
@@ -377,6 +381,15 @@ export function WebChatWidget({
                     <MarkdownRenderer content={msg.content} />
                   ) : (
                     msg.content
+                  )}
+                  {index === messages.length-1 && Boolean(msg.clarificationOptions?.length) && (
+                    <div className="sanext-widget-choices" role="group" aria-label="Варианты ответа">
+                      {msg.clarificationOptions?.map(choice => (
+                        <button key={choice} type="button" className="sanext-widget-choice"
+                          disabled={isSending || pendingQuestion !== null || processingStage !== "idle"}
+                          onClick={() => void handleSendMessage(choice)}>{choice}</button>
+                      ))}
+                    </div>
                   )}
                   {msg.type === "assistant" && msg.attachments && msg.attachments.length > 0 && (
                     <div className="mt-2">
@@ -429,7 +442,7 @@ export function WebChatWidget({
           />
           <button
             type="button"
-            onClick={handleSendMessage}
+            onClick={() => void handleSendMessage()}
             disabled={!input.trim() || isSending || pendingQuestion !== null || processingStage !== "idle"}
             className="sanext-widget-send"
             aria-label="Отправить"
