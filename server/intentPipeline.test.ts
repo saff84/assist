@@ -1,4 +1,30 @@
 import { beforeEach, expect, it, vi } from "vitest";
+vi.mock("./catalogDesignationLookup",()=>({lookupCatalogDesignation:vi.fn().mockResolvedValue({})}));
+import { lookupCatalogDesignation } from "./catalogDesignationLookup";
+it("answers a designation before classification and model-heading rejection",async()=>{
+  vi.mocked(lookupCatalogDesignation).mockResolvedValueOnce({reply:{response:"SAWH — Квартирный водомерный узел",sources:[],tokensUsed:0,responseTime:0}});
+  const execute=vi.fn();
+  expect((await runIntentPipeline(input("Что означает SAWH?"),undefined,execute)).response).toContain("водомерный узел");
+  expect(execute).not.toHaveBeenCalled();expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
+it("searches the owning product section for designation characteristics",async()=>{
+  const scope={name:"Квартирный водомерный узел SANEXT",sections:[{documentId:13,sectionPath:"1"}]};
+  vi.mocked(lookupCatalogDesignation).mockResolvedValueOnce({scope});
+  const execute=vi.fn().mockResolvedValue(result);
+  await runIntentPipeline(input("характеристики SAWH"),undefined,execute);
+  expect(execute).toHaveBeenCalledWith(expect.objectContaining({query:expect.stringContaining("SAWH")}),expect.objectContaining({forceDocumentType:"catalog",productScope:scope}));
+  expect(resolveCatalogProductScope).not.toHaveBeenCalled();
+  expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
+vi.mock("./catalogArticleAnswer",()=>({catalogArticleAnswer:vi.fn().mockResolvedValue(null)}));
+import { catalogArticleAnswer } from "./catalogArticleAnswer";
+it("answers an exact article before classification and general retrieval",async()=>{
+  vi.mocked(catalogArticleAnswer).mockResolvedValueOnce({response:"Артикул 5902: L, мм: 55",sources:[{documentId:2,filename:"Фитинги.md",chunkIndex:10,relevance:1}],tokensUsed:0,responseTime:0});
+  const execute=vi.fn();
+  const response=await runIntentPipeline(input("Какая длина у 5902?"),undefined,execute);
+  expect(response.response).toContain("55");expect(response.sources[0].documentId).toBe(2);
+  expect(execute).not.toHaveBeenCalled();expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
 vi.mock("./catalogProductScope",()=>({resolveCatalogProductScope:vi.fn().mockResolvedValue({})}));
 import { resolveCatalogProductScope } from "./catalogProductScope";
 const dpvScope={name:"Автоматический балансировочный клапан DPV",model:"DPV",sections:[{documentId:10,sectionPath:"1.1"}]};
@@ -115,8 +141,36 @@ it("retains the requested characteristics when the user supplies the missing pro
   expect(execute).toHaveBeenCalledWith(expect.objectContaining({query:expect.stringContaining("характеристики стабила")}),expect.objectContaining({forceDocumentType:"catalog"}));
   expect(classifyQueryIntent).not.toHaveBeenCalled();
 });
+it("continues a characteristics request when the user specifies the water meter assembly",async()=>{
+  const previous=createIntentTrace("характеристики узла","test","a");
+  previous.outcome="clarification";previous.clarificationQuestion="О каком товаре идет речь?";
+  vi.mocked(listIntentTraces).mockResolvedValueOnce([previous]);
+  vi.mocked(resolveCatalogProductScope).mockResolvedValueOnce({scope:{name:"Квартирный водомерный узел SANEXT",sections:[{documentId:13,sectionPath:"1"}]}});
+  const execute=vi.fn().mockResolvedValue(result);
+  await runIntentPipeline(input("квартирный водомерный узел"),undefined,execute);
+  expect(execute).toHaveBeenCalledWith(expect.objectContaining({query:expect.stringContaining("характеристики узла")}),
+    expect.objectContaining({forceDocumentType:"catalog",productScope:expect.objectContaining({name:"Квартирный водомерный узел SANEXT"})}));
+  expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
 vi.mock("./catalogAssortment",async original=>({...await original<typeof import("./catalogAssortment")>(),catalogAssortmentResponse:vi.fn().mockResolvedValue(null)}));
 import { catalogAssortmentResponse } from "./catalogAssortment";
+it("keeps assortment buttons and follows a product choice with task buttons",async()=>{
+  const name="Труба SANEXT «Стабил»";
+  vi.mocked(catalogAssortmentResponse).mockResolvedValueOnce({response:"Найдены трубы",clarificationOptions:[name],sources:[],tokensUsed:0,responseTime:0});
+  const execute=vi.fn();
+  expect((await runIntentPipeline(input("какие трубы есть"),undefined,execute)).clarificationOptions).toEqual([name]);
+  const selected=await runIntentPipeline(input(name),undefined,execute);
+  expect(selected.clarificationOptions).toEqual(["Характеристики","Подбор","Монтаж"]);
+  expect(selected.response).toContain(name);
+  expect(execute).not.toHaveBeenCalled();
+});
+it("forwards classifier clarification choices to the widget",async()=>{
+  vi.mocked(classifyQueryIntent).mockResolvedValueOnce({...decision,confidence:0.5,clarification:"Рабочее давление или давление опрессовки?",clarificationOptions:["Рабочее давление","давление опрессовки"]});
+  const execute=vi.fn();
+  const response=await runIntentPipeline(input("какое давление"),undefined,execute);
+  expect(response.clarificationOptions).toEqual(["Рабочее давление","давление опрессовки"]);
+  expect(execute).not.toHaveBeenCalled();
+});
 it("answers a catalog assortment query without single-chunk search or classification",async()=>{
   vi.mocked(catalogAssortmentResponse).mockResolvedValueOnce({response:"Линейки труб из каталогов",sources:[],tokensUsed:0,responseTime:0});
   const execute=vi.fn();
@@ -193,7 +247,8 @@ it("stores the final reply after moderation for early responses", async () => {
   expect(execute).not.toHaveBeenCalled();
   expect(reply).toBe(safe);
   const [[trace]] = vi.mocked(saveIntentTrace).mock.calls;
-  expect(saveIntentTraceAnswer).toHaveBeenCalledExactlyOnceWith(trace.id, safe.response);
+  expect(saveIntentTraceAnswer).toHaveBeenCalledTimes(1);
+  expect(saveIntentTraceAnswer).toHaveBeenCalledWith(trace.id, safe.response);
 });
 const decision={targets:["installation","catalog"] as Array<"installation"|"catalog">,confidence:0.9,clarification:"",searchQuery:"совместимость трубы Теплый пол",suggestedTerms:["совместимость"],reason:"Подбор соединения"};
 beforeEach(()=>{vi.clearAllMocks();vi.mocked(readQueryRouting).mockResolvedValue(structuredClone(defaultQueryRouting));vi.mocked(listIntentTraces).mockResolvedValue([]);vi.mocked(classifyQueryIntent).mockResolvedValue(structuredClone(decision));});

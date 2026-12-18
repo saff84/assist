@@ -13,6 +13,9 @@ import { modelCodes } from "../shared/productScope";
 import { productSourcePolicy, isSourceComparison } from "../shared/productSourcePolicy";
 import { asksForCompetitorAlternative, competitorAlternativeReply } from "./competitorAlternatives";
 import { resolveProductAlias } from "../shared/productAliases";
+import { catalogArticleAnswer } from "./catalogArticleAnswer";
+import { withClarificationChoices } from "./clarificationChoices";
+import { lookupCatalogDesignation } from "./catalogDesignationLookup";
 export async function runIntentPipeline(
   ragQuery:RAGQuery, options:RAGOptions|undefined, executeRAGQuery:(query:RAGQuery,options?:RAGOptions)=>Promise<RAGResponse>,
   finalizeResponse?: (response: RAGResponse) => Promise<RAGResponse>
@@ -61,6 +64,21 @@ export async function runIntentPipeline(
         return {response, needsClarification:true, clarificationOptions:choices, sources:[], responseTime:Date.now()-start,tokensUsed:0};
       }
       if (aliasMatch?.searchQuery) ragQuery={...ragQuery, query:aliasMatch.searchQuery};
+      if ((!rule || (rule.target === "catalog" && !rule.additionalTargets.length)) && !rule?.search &&
+          (!options?.forceDocumentType || options.forceDocumentType === "catalog") &&
+          (!options?.allowedDocumentTypes || options.allowedDocumentTypes.includes("catalog")) && !options?.productScope) {
+        const articleAnswer=await trackIntentStage("sku","Поиск точной строки артикула в каталоге",()=>catalogArticleAnswer(ragQuery.query,options?.documentIds));
+        if(articleAnswer) {
+          trace.method="product";trace.targets=["catalog"];trace.searchQuery=ragQuery.query;
+          trace.sourceCount=articleAnswer.sources.length;
+          trace.sources=articleAnswer.sources.map(({documentId,filename,sectionPath})=>({documentId,filename,sectionPath}));
+          if(articleAnswer.needsClarification) {
+            trace.outcome="clarification";trace.clarificationQuestion=articleAnswer.response;
+          }
+          recordIntentStage("response","success","Ответ из точной строки артикула с заголовками и единицами измерения");
+          return {...articleAnswer,responseTime:Date.now()-start};
+        }
+      }
       const looksLikeProductReply = ragQuery.query.trim().split(/\s+/).length<=12 &&
         !/\?|^(?:как|что|где|когда|почему|сколько|зачем|можно)\s/i.test(ragQuery.query.trim());
       const previousDocumentRule = !rule && !options?.forceDocumentType && looksLikeProductReply && previous?.outcome==="clarification"
@@ -74,6 +92,18 @@ export async function runIntentPipeline(
         (previousDocumentRule.target === previous?.targets[0] && isProductDocumentRoute(previousDocumentRule.target))
       );
       const configuredSearch = rule?.search ?? (continueDocumentRule ? previousDocumentRule.search : undefined);
+      const designation = !configuredSearch && !continueDocumentRule &&
+        (!rule || (rule.target==="catalog"&&!rule.additionalTargets.length)) &&
+        (!options?.forceDocumentType||options.forceDocumentType==="catalog") &&
+        (!options?.allowedDocumentTypes||options.allowedDocumentTypes.includes("catalog")) && !options?.productScope
+        ? await trackIntentStage("sku","Поиск точного обозначения в таблицах и тексте каталога",()=>lookupCatalogDesignation(ragQuery.query,options?.documentIds)) : {};
+      if(designation.reply) {
+        trace.method="product";trace.targets=["catalog"];trace.searchQuery=ragQuery.query;
+        trace.product=designation.scope;trace.sourceCount=designation.reply.sources.length;
+        trace.sources=designation.reply.sources.map(({documentId,filename,sectionPath})=>({documentId,filename,sectionPath}));
+        recordIntentStage("response","success","Ответ по точному обозначению в каталоге");
+        return {...designation.reply,responseTime:Date.now()-start};
+      }
       const bareTask=/^(?:(?:общее|общие|технические)\s+)?(?:характеристики|описание|параметры|размеры|подбор|монтаж|совместимость)[.!?]*$/i.test(ragQuery.query.trim());
       const inheritedProduct=bareTask?previous?.product:undefined;
       const previousModelQuery=previous?(modelCodes(previous.query).length===1?previous.query:previous.searchQuery??previous.query):"";
@@ -146,7 +176,7 @@ export async function runIntentPipeline(
         query={...ragQuery,query:`${originalQuestion}\n${ragQuery.query}`};
       } else if(options?.forceDocumentType) {
         trace.method="manual";trace.targets=[options.forceDocumentType];
-      } else if(productAnswerFollowup||resolvedSubject||inheritedProduct) {
+      } else if(productAnswerFollowup||resolvedSubject||inheritedProduct||designation.scope) {
         trace.method="product";trace.targets=productAnswerFollowup?productTaskTargets(previous!.query):["catalog"];
         if(inheritedProduct)trace.targets=productTaskTargets(ragQuery.query);
       } else if(taskFollowup && previous && isProductOnlyQuery(previous.query)) {
@@ -165,7 +195,7 @@ export async function runIntentPipeline(
           trace.clarificationQuestion=response;
           recordIntentStage("clarification","clarification","Ошибка классификатора; задано уточнение");
           recordIntentStage("response","success","Пользователю отправлено уточнение");
-          return {response,sources:[],responseTime:Date.now()-start,tokensUsed:0};
+          return {response,clarificationOptions:["Характеристики","Подбор","Монтаж","Документ","Гарантия","Информация о компании"],sources:[],responseTime:Date.now()-start,tokensUsed:0};
         }
         trace.method="llm";trace.classification=decision;trace.targets=decision.targets;
         if(decision.confidence<0.75 || decision.clarification) {
@@ -173,7 +203,7 @@ export async function runIntentPipeline(
           trace.clarificationQuestion=decision.clarification||"Уточните, какая информация об изделии нужна и его название или артикул.";
           recordIntentStage("clarification","clarification",decision.clarification||"Низкая уверенность классификации");
           recordIntentStage("response","success","Пользователю отправлено уточнение");
-          return {response:decision.clarification||"Уточните, какая информация об изделии нужна и его название или артикул.",sources:[],responseTime:Date.now()-start,tokensUsed:0};
+          return {response:decision.clarification||"Уточните, какая информация об изделии нужна и его название или артикул.",clarificationOptions:decision.clarificationOptions,needsClarification:true,sources:[],responseTime:Date.now()-start,tokensUsed:0};
         }
         query={...ragQuery,query:aliasMatch?.product ? ragQuery.query : decision.searchQuery};
       } else {trace.targets=[options?.forceDocumentType??"company"];}
@@ -188,13 +218,13 @@ export async function runIntentPipeline(
         recordIntentStage("rules","success",policy.reason);
       }
       if(trace.targets.length===1&&trace.targets[0]==="catalog") {
-        const match=await trackIntentStage("sku","Выбор точного раздела товара в каталоге",()=>resolveCatalogProductScope(query.query));
+        const match=await trackIntentStage("sku","Выбор точного раздела товара в каталоге",()=>designation.scope?Promise.resolve({scope:designation.scope}):resolveCatalogProductScope(query.query));
         if(!match.scope&&!match.clarification&&inheritedProduct)match.scope=inheritedProduct;
         if(match.clarification) {
           trace.outcome="clarification";trace.clarificationQuestion=match.clarification;
           recordIntentStage("clarification","clarification",match.clarification);
           recordIntentStage("response","success","Запрошена точная модель; паспорта не использованы");
-          return {response:match.clarification,needsClarification:true,sources:[],tokensUsed:0,responseTime:Date.now()-start};
+          return {response:match.clarification,clarificationOptions:match.clarificationOptions,needsClarification:true,sources:[],tokensUsed:0,responseTime:Date.now()-start};
         }
         if(match.scope) {
           trace.product=match.scope;
@@ -226,7 +256,10 @@ export async function runIntentPipeline(
     };
     let finalResponse: RAGResponse | undefined;
     try {
-      const raw = await route();
+      const raw = withClarificationChoices(await route());
+      if(raw.needsClarification) {
+        trace.outcome="clarification";trace.clarificationQuestion=raw.response;
+      }
       finalResponse = finalizeResponse ? await finalizeResponse(raw) : raw;
       if (finalResponse.moderated) {
         trace.outcome = "answer";

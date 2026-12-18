@@ -9,6 +9,7 @@ export const intentDecisionSchema=z.object({
   targets:z.array(routeTargetSchema).min(1).max(3),
   confidence:z.number().min(0).max(1),
   clarification:z.string().max(300).default(""),
+  clarificationOptions:z.array(z.string().min(1).max(200)).max(20).optional(),
   searchQuery:z.string().min(1).max(2000),
   suggestedTerms:z.array(z.string().min(2).max(80)).max(5).default([]),
   reason:z.string().max(400),

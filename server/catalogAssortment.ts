@@ -127,5 +127,6 @@ export async function catalogAssortmentResponse(query:string):Promise<RAGRespons
   const followup=family.test("трубы")||family.test("фитинги")
     ? "О каком виде рассказать подробнее: назначение, характеристики или подбор?"
     : "Могу рассказать подробнее о характеристиках или помочь с подбором.";
-  return {response:"В базе товаров SANEXT найдены:\n\n"+entries.map(entry=>`- ${entry.name}`).join("\n")+"\n\n"+followup,sources,responseTime:0,tokensUsed:0};
+  return {response:"В базе товаров SANEXT найдены:\n\n"+entries.map(entry=>`- ${entry.name}`).join("\n")+"\n\n"+followup,
+    clarificationOptions:entries.map(entry=>entry.name),sources,responseTime:0,tokensUsed:0};
 }

@@ -21,6 +21,8 @@ it("returns the five pipe headings from the supplied SANEXT catalog instead of S
     const rows=results[index++]??[];const chain:any={from:()=>chain,innerJoin:()=>chain,leftJoin:()=>chain,where:async()=>rows};return chain;
   }} as any);
   const response=await catalogAssortmentResponse("какая труба есть");
+  expect(response?.clarificationOptions).toHaveLength(5);
+  expect(response?.clarificationOptions).toEqual(expect.arrayContaining(names));
   for(const name of names)expect(response?.response).toContain(`- ${name}\n`);
   expect(response?.response.match(/^- /gm)).toHaveLength(5);
   expect(response?.response).not.toContain("насадка");expect(response?.response).not.toContain("16×2,2");

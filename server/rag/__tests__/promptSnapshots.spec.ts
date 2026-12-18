@@ -7,6 +7,9 @@ describe("prompt snapshots", () => {
     expect(__testables.isTooGenericCatalogQuery("описание поршневого редуктора")).toBe(false);
     expect(__testables.isTooGenericCatalogQuery("характеристики аксиальных фитингов")).toBe(false);
     expect(__testables.isTooGenericCatalogQuery("характеристики РКУ")).toBe(false);
+    expect(__testables.isTooGenericCatalogQuery("характеристики квартирного водомерного узла")).toBe(false);
+    expect(__testables.isTooGenericCatalogQuery("характеристики водомерного узла")).toBe(false);
+    expect(__testables.isTooGenericCatalogQuery("характеристики квартирной станции")).toBe(false);
     expect(__testables.isTooGenericCatalogQuery("технические характеристики")).toBe(true);
   });
   it("accepts installation-labelled mounting passages from a technical passport",()=>{

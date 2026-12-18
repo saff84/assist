@@ -1,5 +1,11 @@
 import { expect,it } from "vitest";
 import { isProductOnlyQuery, productTaskQuestion, clarifySearchFailure, isTaskSelection, productTaskTargets } from "./productQuestion";
+it("recognizes the water meter assembly as a product, including after a task clarification",()=>{
+  expect(isProductOnlyQuery("квартирный водомерный узел")).toBe(true);
+  expect(isProductOnlyQuery("характеристики квартирного водомерного узла")).toBe(false);
+  expect(isTaskSelection("характеристики квартирного водомерного узла")).toBe(false);
+  expect(isProductOnlyQuery("квартирная станция")).toBe(true);
+});
 it.each(["труба для теплого пола","поршневой редуктор","аксиальные фитинги"])("asks for the task when only a product is named: %s",query=>{
   expect(isProductOnlyQuery(query)).toBe(true);
   const reply=productTaskQuestion(query);

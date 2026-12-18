@@ -2305,7 +2305,7 @@ function hasProductSignalInQuery(query: string): boolean {
   if (!q) return false;
   if (/\b\d{3,}\b/.test(q)) return true;
   if (/\b\d{1,3}[xх*]\d{1,2}(?:[.,]\d)?\b/.test(q)) return true;
-  return /sanext|труб|фитинг|коллектор|радиатор|универсаль|stabil|серия|модель|артикул|sku/.test(
+  return hasProductSubject(query) || /sanext|труб|фитинг|коллектор|радиатор|универсаль|stabil|серия|модель|артикул|sku/.test(
     q
   );
 }
@@ -3664,6 +3664,7 @@ async function executeRAGQuery(
   if (
     (!forcedDocType || forcedDocType === "catalog") &&
     intents.catalog &&
+    !options?.productScope &&
     isTooGenericCatalogQuery(ragQuery.query)
   ) {
     const clarification =

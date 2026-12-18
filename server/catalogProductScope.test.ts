@@ -10,6 +10,12 @@ const headings=[
   {name:"Принадлежности для DPV",documentId:1,sectionPath:"1.4"},
   {name:"Характеристики DPV",documentId:1,sectionPath:"1.1.4"},
 ];
+it("pins the water meter assembly to its catalog section",()=>{
+  expect(matchModelScope("характеристики квартирного водомерного узла",[
+    {name:"Квартирный водомерный узел SANEXT",documentId:13,sectionPath:"1"},
+    {name:"Квартирная станция SANEXT",documentId:12,sectionPath:"1"},
+  ]).scope).toEqual({name:"Квартирный водомерный узел SANEXT",sections:[{documentId:13,sectionPath:"1"}]});
+});
 it.each([["dpv","DPV",1],["DPV-C","DPV-C",2],["DPV Н","DPV-H",3],["DPV-H","DPV-H",3]])("resolves exact model %s without prefix substitution",(query,model,documentId)=>{
   const result=matchModelScope(`характеристики ${query}`,headings);
   expect(result.scope).toMatchObject({model,sections:[{documentId}]});

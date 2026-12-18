@@ -4,7 +4,7 @@ import { getDb } from "./db";
 import { hasProductSubject } from "./productQuestion";
 
 const tokens=(text:string)=>text.toLowerCase().replace(/ё/g,"е").match(/[а-яa-z0-9]+/g)??[];
-const stem=(word:string)=>word.replace(/(?:ого|ому|ами|ыми|ая|ое|ые|ие|ый|ий|ой|ов|ах|ы|и|а|я|у|ю|е)$/i,"");
+const stem=(word:string)=>word.replace(/^узел$/i,"узл").replace(/(?:ого|ому|ами|ыми|ая|ое|ые|ие|ый|ий|ой|ов|ах|ы|и|а|я|у|ю|е)$/i,"");
 function subjectTerms(query:string):string[] {
   return tokens(query).filter(word=>!/^(?:характеристики|характеристика|параметры|описание|расскажи|расскажите|общее|общие|технические|основные|пожалуйста|мне|о|об|про|для|нужны|нужно|дай|покажи|санекст|sanext)$/i.test(word)).map(stem);
 }
