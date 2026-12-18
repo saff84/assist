@@ -28,6 +28,50 @@ it("answers an exact article before classification and general retrieval",async(
 vi.mock("./catalogProductScope",()=>({resolveCatalogProductScope:vi.fn().mockResolvedValue({})}));
 import { resolveCatalogProductScope } from "./catalogProductScope";
 const dpvScope={name:"Автоматический балансировочный клапан DPV",model:"DPV",sections:[{documentId:10,sectionPath:"1.1"}]};
+it("binds a warranty click to the latest product clarification before the keyword rule runs",async()=>{
+  const product="Труба SANEXT PE-Xa без кислородного барьера";
+  vi.mocked(readQueryRouting).mockResolvedValue({...defaultQueryRouting,
+    rules:[{id:"warranty",name:"Гарантия",enabled:true,terms:["гарант*"],target:"passport_content"}],
+  });
+  const execute=vi.fn().mockResolvedValue(result);
+  const menu=await runIntentPipeline(input(product),undefined,execute);
+  expect(menu.clarificationOptions).toContain("Гарантия");
+  const previous=vi.mocked(saveIntentTrace).mock.calls.at(-1)![0];
+  const older=createIntentTrace("характеристики коллектора","test","a");
+  older.outcome="answer";older.product={name:"Коллектор SANEXT",sections:[]};
+  vi.mocked(listIntentTraces).mockResolvedValueOnce([previous,older]);
+  await runIntentPipeline(input("Гарантия"),undefined,execute);
+  const [query,options]=execute.mock.calls[0];
+  expect(query.query).toBe(`Гарантия на ${product}`);
+  expect(query.query).not.toContain("Коллектор");
+  expect(options).toMatchObject({forceDocumentType:"passport",productDocumentType:"passport"});
+  expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
+it("does not depend on a warranty rule to offer warranty as a task",async()=>{
+  vi.mocked(readQueryRouting).mockResolvedValue({...defaultQueryRouting,productAliases:[
+    {id:"pipes",name:"Трубы PE-Xa",phrases:["пекс"],products:["Труба SANEXT Стабил"]},
+  ]});
+  const menu=await runIntentPipeline(input("пекс"),undefined,vi.fn());
+  expect(menu.clarificationOptions).toContain("Гарантия");
+});
+it("offers warranty through a configured passport rule and preserves the exact selected pipe on click",async()=>{
+  const product="Труба SANEXT PE-Xa без кислородного барьера";
+  const routing={...defaultQueryRouting,
+    productAliases:[{id:"pex",name:"Трубы Pe-Xa",phrases:["PE-Xa"],products:[product]}],
+    rules:[{id:"warranty",name:"Гарантия",enabled:true,terms:["гарант*"],target:"passport_content" as const,productAliasId:"pex"}],
+  };
+  vi.mocked(readQueryRouting).mockResolvedValue(routing);
+  const execute=vi.fn().mockResolvedValue(result);
+  const question=await runIntentPipeline(input(product),undefined,execute);
+  expect(question.clarificationOptions).toContain("Гарантия");
+  const previous=vi.mocked(saveIntentTrace).mock.calls.at(-1)![0];
+  expect(previous.productAlias?.pending?.choices).toContain("Гарантия");
+  vi.mocked(listIntentTraces).mockResolvedValueOnce([previous]);
+  await runIntentPipeline(input("Гарантия"),undefined,execute);
+  expect(execute).toHaveBeenCalledWith(expect.objectContaining({query:expect.stringContaining(product)}),
+    expect.objectContaining({forceDocumentType:"passport",productDocumentType:"passport"}));
+  expect(classifyQueryIntent).not.toHaveBeenCalled();
+});
 it("offers product buttons for a synonym and resumes the warranty rule on selection", async () => {
   const products=["Труба SANEXT Стабил","Труба SANEXT Тёплый пол"];
   const routing={
@@ -160,7 +204,7 @@ it("keeps assortment buttons and follows a product choice with task buttons",asy
   const execute=vi.fn();
   expect((await runIntentPipeline(input("какие трубы есть"),undefined,execute)).clarificationOptions).toEqual([name]);
   const selected=await runIntentPipeline(input(name),undefined,execute);
-  expect(selected.clarificationOptions).toEqual(["Характеристики","Подбор","Монтаж"]);
+  expect(selected.clarificationOptions).toEqual(["Характеристики","Подбор","Монтаж","Гарантия"]);
   expect(selected.response).toContain(name);
   expect(execute).not.toHaveBeenCalled();
 });

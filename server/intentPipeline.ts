@@ -12,7 +12,7 @@ import { resolveCatalogProductScope } from "./catalogProductScope";
 import { modelCodes } from "../shared/productScope";
 import { productSourcePolicy, isSourceComparison } from "../shared/productSourcePolicy";
 import { asksForCompetitorAlternative, competitorAlternativeReply } from "./competitorAlternatives";
-import { resolveProductAlias } from "../shared/productAliases";
+import { resolveProductAlias, productTaskChoices } from "../shared/productAliases";
 import { catalogArticleAnswer } from "./catalogArticleAnswer";
 import { withClarificationChoices } from "./clarificationChoices";
 import { lookupCatalogDesignation } from "./catalogDesignationLookup";
@@ -33,6 +33,14 @@ export async function runIntentPipeline(
       }
       const history=trace.sessionHash?(await listIntentTraces()).filter(item=>item.sessionHash===trace.sessionHash).slice(0,3):[];
       const previous=history[0];
+      // Bind a warranty button to the latest selected product before matching rules.
+      // Clarification replies also carry product context, even before an answer exists.
+      if(/^(?:какая\s+)?гарантия[?!.\s]*$/i.test(ragQuery.query.trim())&&previous) {
+        const subject=previous.productAlias?.pending?.step==="task"
+          ? previous.productAlias.pending.question
+          : previous.product?.name ?? (isProductOnlyQuery(previous.query)?previous.query:undefined);
+        if(subject)ragQuery={...ragQuery,query:`Гарантия на ${subject}`};
+      }
       const aliasMatch = config.enabled && config.productAliases?.length
         ? resolveProductAlias(ragQuery.query, config.productAliases,
             previous?.outcome==="clarification" ? previous.productAlias?.pending : undefined)
@@ -150,7 +158,7 @@ export async function runIntentPipeline(
         recordIntentStage("clarification","clarification","Название товара определено; уточняем цель вопроса");
         recordIntentStage("response","success","Пользователю задан один вопрос о задаче");
         return {response,sources:[],responseTime:Date.now()-start,tokensUsed:0,
-          clarificationOptions:["Характеристики","Подбор","Монтаж"]};
+          clarificationOptions:[...productTaskChoices]};
       }
       let query=ragQuery;
       const compareSources=isSourceComparison(ragQuery.query);

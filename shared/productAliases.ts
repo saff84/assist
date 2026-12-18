@@ -12,7 +12,7 @@ type AliasResolution = {
   clarification?: AliasClarification;
   prompt?: string;
 };
-export const productTaskChoices = ["Характеристики", "Подбор", "Монтаж", "Гарантия", "Скачать паспорт"];
+export const productTaskChoices = ["Характеристики", "Подбор", "Монтаж", "Гарантия"];
 
 const words = (value: string): string[] => value.normalize("NFKC").toLowerCase().replace(/ё/g, "е").match(/[\p{L}\p{N}]+/gu) ?? [];
 const key = (value: string) => words(value).join(" ");

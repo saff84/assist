@@ -7,12 +7,18 @@ const aliases = [{id:"pipes",name:"Трубы SANEXT",phrases:["PE-Xa","пекс
 
 it("offers the purpose first for a material name", () => {
   const first = resolveProductAlias("Труба PE–XA", aliases);
-  expect(first?.clarification).toMatchObject({step:"task",choices:expect.arrayContaining(["Гарантия","Скачать паспорт"])});
-  const second = resolveProductAlias("Гарантия", aliases, first?.clarification);
+  expect(first?.clarification).toMatchObject({step:"task",choices:["Характеристики","Подбор","Монтаж","Гарантия"]});
+  const second = resolveProductAlias("Характеристики", aliases, first?.clarification);
   expect(second?.clarification).toMatchObject({step:"product",choices:products});
   const answer = resolveProductAlias("стабил", aliases, second?.clarification);
   expect(answer?.searchQuery).toContain(products[0]);
-  expect(answer?.searchQuery).toContain("Гарантия");
+  expect(answer?.searchQuery).toContain("Характеристики");
+});
+it("offers warranty as a task while preserving the selected catalog pipe",()=>{
+  const result=resolveProductAlias("Труба SANEXT PE-Xa без кислородного барьера",[
+    {id:"pex",name:"Трубы Pe-Xa",phrases:["PE-Xa"],products:["Труба SANEXT PE-Xa без кислородного барьера"]},
+  ]);
+  expect(result?.clarification?.choices).toEqual(["Характеристики","Подбор","Монтаж","Гарантия"]);
 });
 
 it("keeps the original question during product choice and allows a scoped rule", () => {
